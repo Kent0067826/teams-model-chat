@@ -76,7 +76,11 @@
       const q = questions(), a = answers();
       demand(q.length <= s.turns + 1 && a.length <= s.turns + 1);
       if (q.length !== s.turns + 1 || a.length !== s.turns + 1) continue;
-      const question = text(q.at(-1).querySelector('.query-text'));
+      // Gemini renders the question twice: an accessible heading prefixed
+      // with "You said", and the actual lines. Only compare the latter.
+      const query = q.at(-1).querySelector('.query-text');
+      const lines = [...(query?.querySelectorAll('.query-text-line') || [])];
+      const question = lines.length ? lines.map(text).join('\n').trim() : text(query);
       if (!question) continue;
       demand(question.replace(/\s+/g, ' ') === msg.prompt.replace(/\s+/g, ' '));
       const last = a.at(-1);

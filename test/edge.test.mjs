@@ -141,8 +141,9 @@ function harness() {
   g.d.querySelector('[aria-label="发送"]').onclick = () => {
     const editor = g.d.querySelector('[role=textbox]');
     const q = g.d.createElement('user-query');
-    q.innerHTML = '<div class="query-text"></div>';
-    q.firstChild.textContent = editor.textContent;
+    q.innerHTML = '<div class="query-text"><h5 class="cdk-visually-hidden screen-reader-user-query-label"></h5><p class="query-text-line" aria-hidden="true"></p></div>';
+    q.querySelector('h5').textContent = '你说 ' + editor.textContent;
+    q.querySelector('.query-text-line').textContent = editor.textContent;
     questions.push(editor.textContent);
     editor.textContent = '';
     g.d.body.append(q);
