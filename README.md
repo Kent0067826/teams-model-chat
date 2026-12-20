@@ -2,18 +2,21 @@
 
 ## 学校或个人 Teams 自聊 · Gemini 网页助手
 
-[下载 Edge 扩展 0.2.0](https://github.com/Kent0067826/teams-model-chat/releases/download/edge-v0.2.0/Teams-Gemini-Edge-0.2.0.zip) · [安装步骤与模式选择](edge-relay/README.txt) · [测试记录](docs/edge-checks.zh-CN.md) · [扩展源码](edge-relay)
+[下载 Edge 扩展 0.3.1](https://github.com/Kent0067826/teams-model-chat/releases/download/edge-v0.3.1/Teams-Gemini-Edge-0.3.1.zip) · [安装步骤与模式选择](edge-relay/README.txt) · [测试记录](docs/edge-checks.zh-CN.md) · [扩展源码](edge-relay)
 
 **只需一台电脑安装扩展。** 在这台电脑的 Edge 里打开 Teams 本人自聊和空白的 Gemini 对话，选择正确的账号并启动。其他设备只要登录同一个 Teams 账号，打开同一个自聊即可。不需要模型 API 密钥、ChatGPT 或公网服务器。浏览器重启后需要重新绑定。使用模型 API 的独立机器人见下方。
 
 | 操作 | 效果 |
 | --- | --- |
-| 发送「Gemini，解释一下光年」 | 提交文字问题。默认每轮优先选 Neon，保留网页已有的思考等级。 |
+| 启动前勾选「全部新消息 · 无需前缀」 | 直接发文字、截图或图文。每条回复以【Gemini】开头。发「停止转发」即可停用。 |
+| 保留默认的前缀模式，发送「Gemini，解释一下光年」 | 提交文字问题。默认每轮优先选 Neon，保留网页已有的思考等级。 |
 | 发送「Gemini，请读图」并在同一条消息粘贴截图 | 将正文和 1 至 3 张内嵌图片发到选中的 Gemini 网页。 |
 | 点击「允许只发图」后仅发送一张图片 | 本次运行中，新发的纯图片消息也会提交。普通带图笔记仍需 Gemini 前缀。 |
 | 让 Gemini 写长文 | 回发基础富文本。超过单条预算时按完整段落分条，遇到无法核实的内容会暂停。 |
 
-**验证范围**　已在真实学校 Teams 自聊和 Gemini 网页之间用界面操作验证复制图片、识图和回发。扩展自身已通过模拟页面测试，仍需在目标浏览器加载后做无人操作的全程验证。界面变化、登录过期、电脑休眠或标签页被丢弃都会中断工作。[Edge 本地加载](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading) · [扩展后台的生命周期](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
+**免前缀模式会把日常笔记一起发给 Google。** 本次绑定只处理启动后本人自聊里的新消息，支持普通文字和每条最多 3 张内嵌图片。请勿发送受限信息。文件卡片、转发、引用和旧消息编辑不在支持范围内。
+
+**验证范围**　0.3.1 在学校版 Teams 自聊中连续完成三轮实际测试，包含图文长回复、无需前缀的上下文追问和纯图片算式。三轮都由扩展选择 Neon、提交并回发，各收到一条回复。界面变化、登录过期、电脑休眠或标签页被丢弃都可能中断工作。[Edge 本地加载](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading) · [扩展后台的生命周期](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
 
 请确认账号和组织允许这种使用方式。只有本人自聊和专用 Gemini 会话适用。网页仍按自身订阅及限额处理问题。扩展不操作 Claude 网页，[Anthropic 个人版条款](https://www.anthropic.com/legal/consumer-terms)限制未经明确许可的自动访问。[Google 服务条款](https://policies.google.com/terms)也适用。重建扩展包可运行 `pnpm run package:edge`。
 
