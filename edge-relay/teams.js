@@ -66,6 +66,44 @@
     return { value, images };
   }
   function source(img) { return img.currentSrc || img.src; }
+  function deliveryState(row) {
+    const wrapper = row.closest('[data-testid="message-wrapper"]') || row;
+    const status = wrapper.querySelector('[id="read-status-icon-' + mid(row) + '"]');
+    const label = status?.getAttribute('aria-label') || '';
+    if (wrapper.querySelector('[data-tid*="failed"]') || /failed|not sent|失败|未发送/i.test(label)) return 'failed';
+    if (/sending|uploading|pending|发送中|正在发送|上传中|正在上传/i.test(label)) return 'pending';
+    if (/^(sent|delivered|read|seen|已发送|已送达|已读)$/i.test(label)) return 'sent';
+    return 'unknown';
+  }
+  async function settledPhoto(s, key, initial) {
+    // A local post may have a provisional id and a full-size preview. Wait
+    // for the server-rendered row before sending any pixels to the other tab.
+    let prior = initial.images.map(source);
+    let stable = 0;
+    for (let i = 0; i < 40; i++) {
+      await wait(750);
+      demand(valid(s) && nearEnd(s.list));
+      const row = findMessage(s, key);
+      if (mid(row) !== key) {
+        // No upload was attempted. Discard this provisional id, allowing
+        // the normal new-message checks to consider its replacement.
+        s.pending.delete(key);
+        schedule(s);
+        return;
+      }
+      const state = deliveryState(row);
+      demand(state !== 'failed', 'uncertain');
+      const next = read(row, s);
+      demand(next && next.value === initial.value && next.images.length === initial.images.length);
+      const sources = next.images.map(source);
+      const ready = state !== 'pending' && next.images.every((img, n) =>
+        img.complete && img.naturalWidth >= 32 && img.naturalHeight >= 32 && sources[n] === prior[n]);
+      stable = ready ? stable + 1 : 0;
+      prior = sources;
+      if (stable >= (state === 'sent' ? 3 : 7)) return { row, message: next };
+    }
+    throw Error('image');
+  }
   function renderPixels(img) {
     // Re-encode only already-rendered pixels. Never pass URLs, cookies, EXIF,
     // original names or file handles across the two sites.
@@ -145,13 +183,22 @@
         }
       }
     }
-    if (s.job) return;
+    if (s.job || s.preparing) return;
     const now = Date.now();
     const key = s.allMessages ? [...s.pending].sort()[0] : mid(last(s.list));
     if (!key || (!s.allMessages && !fresh(s, key, now))) return;
-    const row = findMessage(s, key);
+    let row = findMessage(s, key);
     demand(row && mid(row) === key, 'changed');
-    const message = read(row, s);
+    let message = read(row, s);
+    if (message?.images.length) {
+      demand(message.images.length <= 3, 'image');
+      s.preparing = true;
+      try {
+        const result = await settledPhoto(s, key, message);
+        if (!result) return;
+        ({ row, message } = result);
+      } finally { s.preparing = false; }
+    }
     if (s.allMessages) {
       s.pending.delete(key);
       if (s.pending.size) schedule(s);
@@ -168,7 +215,7 @@
     if (req.stop) { s.until = 0; return; }
     demand(empty(s.editor) && !extras(), 'draft');
     demand([...req.prompt].length <= 20000, 'size');
-    demand(images.length <= 3, 'image');
+    demand(deliveryState(row) !== 'failed', 'uncertain');
     const files = [];
     s.job = { mid: key, row, value, sent: false, images, sources: images.map(source), files };
     for (const img of images) {
@@ -206,7 +253,9 @@
       const row = s.allMessages ? rows(s.list).find(r =>
         Number(mid(r)) > before && RelayFormat.matches(body(r), post.plain)) : last(s.list);
       if (!/^\d{13}$/.test(mid(row)) || Number(mid(row)) <= before || !body(row)) continue;
-      demand(RelayFormat.matches(body(row), post.plain) && !row.querySelector('[data-tid*="failed"]'), 'uncertain');
+      const state = deliveryState(row);
+      if (state === 'pending') continue;
+      demand(RelayFormat.matches(body(row), post.plain) && state !== 'failed', 'uncertain');
       if (!s.allMessages) s.high = Number(mid(row));
       s.job.echo = { key: mid(row), plain: post.plain };
       return;

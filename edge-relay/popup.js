@@ -1,5 +1,5 @@
 const byId = name => document.getElementById(name);
-const panelVersion = '0.3.0';
+const panelVersion = '0.3.1';
 const stages = { off: '未启用', ready: '已就绪', waiting: '等待 Gemini', posting: '正在回发', error: '已暂停' };
 const reasons = {
   teams: '所选类型需要恰好一个标有「你」的 Teams 本人自聊。请滚到底部，清空草稿。',

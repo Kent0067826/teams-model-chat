@@ -415,6 +415,40 @@ test('standalone images only work after an explicit session opt-in and the recei
 });
 
 const direct = { ...start, site: 'school', allMessages: true, mode: 'neon-first' };
+test('wait for the final school image before upload, including a replaced message id', async () => {
+  for (const change of ['preview', 'id', 'failure']) {
+    const h = harness('https://teams.cloud.microsoft');
+    modeMenu(h);
+    await h.popup(direct);
+    const r = photo(h, 'which colours?');
+    const status = h.t.d.createElement('span');
+    status.id = 'read-status-icon-' + r.getAttribute('data-mid');
+    status.setAttribute('aria-label', 'Sending');
+    r.append(status);
+    h.t.layout();
+    await delay(55);
+    assert.equal(h.controls.uploads.length, 0);
+    if (change === 'id') {
+      r.remove();
+      photo(h, 'which colours?');
+    } else {
+      r.querySelector('img').src = 'blob:https://teams.cloud.microsoft/server-preview';
+      r.querySelector('img').fixturePng = 'iVBORw0KGgoAAAANSUhEUgAB';
+      status.setAttribute('aria-label', change === 'failure' ? 'Failed' : 'Sent');
+    }
+    await until(() => h.session.relay.stage === 'error' || h.answers.length && h.session.relay.stage === 'ready');
+    if (change === 'failure') {
+      assert.equal(h.questions.length, 0);
+      assert.equal(h.controls.uploads.length, 0);
+    } else {
+      assert.deepEqual(h.questions, ['which colours?']);
+      assert.equal(h.controls.uploads.length, 1);
+      assert.equal(h.controls.uploads[0].size, change === 'preview' ? 18 : 16);
+      assert.equal(h.answers.length, 1);
+    }
+  }
+});
+
 test('all new self messages work immediately and after idle periods, with no opt-in leak or echo loop', async () => {
   const h = harness('https://teams.cloud.microsoft');
   modeMenu(h);
