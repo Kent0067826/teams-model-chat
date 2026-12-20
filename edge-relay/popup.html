@@ -6,9 +6,11 @@
 <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-<header><strong>自聊助手</strong><span id="state" role="status">检查中</span></header>
+<header><strong>自聊助手 <small id="version"></small></strong><span id="state" role="status">检查中</span></header>
 <main>
 <p id="detail">仅用于本人 Teams 自聊和指定的 Gemini 网页。</p>
+<button id="applyUpdate" hidden>停止转发并应用本地更新</button>
+<div id="setup">
 <div class="links"><a id="teamsLink" href="https://teams.cloud.microsoft/" target="_blank" rel="noopener">打开 Teams ↗</a>
 <a href="https://gemini.google.com/app" target="_blank" rel="noopener">打开 Gemini ↗</a>
 <button id="refresh">重新检测</button></div>
@@ -29,16 +31,20 @@
 <option value="deep">只用 Neon（更深入的分析）</option>
 <option value="code">代码和复杂工作</option>
 </select>
-<label class="option"><input type="checkbox" id="photosOnly">允许只发图。开启后，新发的无文字图片也会转给 Gemini，直到本次转发停止。</label>
+<label class="option primary"><input type="checkbox" id="allMessages"><span><strong>全部新消息 · 无需前缀</strong>本次运行期间，自聊里新发的文字、截图和图文都会发给 Google，包括私人笔记。</span></label>
+<div id="limited">
+<label class="option"><input type="checkbox" id="photosOnly">允许只发图。无文字的图片也会转给 Gemini。</label>
 <label class="option"><input type="checkbox" id="follow">回复后 10 分钟内也转发普通自聊文字。</label>
-<label class="option"><input type="checkbox" id="consent">我同意把指定问题和同条消息内的图片发送给所选 Gemini 账号，并以本人身份回发到 Teams 自聊。</label>
+</div>
+<label class="option"><input type="checkbox" id="consent"><span id="consentLabel">我同意将所选消息发送给 Gemini，并以本人身份回发到 Teams 自聊。</span></label>
 </fieldset>
 <button id="toggle" disabled>启动</button>
 <section>
 <strong id="receipt">在「你」的自聊中发送</strong>
-<div>Gemini，请读图。（同一条消息里粘贴图片）</div>
-<small>发「结束问答」结束文字追问。停用所有转发请点上方停止按钮。</small>
+<div id="usage"></div>
+<small id="stopHint"></small>
 </section>
+</div>
 </main>
 <script src="popup.js"></script>
 </body>

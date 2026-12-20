@@ -1,4 +1,5 @@
 const byId = name => document.getElementById(name);
+const panelVersion = '0.3.0';
 const stages = { off: '未启用', ready: '已就绪', waiting: '等待 Gemini', posting: '正在回发', error: '已暂停' };
 const reasons = {
   teams: '所选类型需要恰好一个标有「你」的 Teams 本人自聊。请滚到底部，清空草稿。',
@@ -20,9 +21,33 @@ const reasons = {
   format: '消息格式或编号不符合要求。请使用新消息，避免引用、转发卡片与文件链接。',
 };
 let running = false;
+function describeScope() {
+  const all = byId('allMessages').checked;
+  byId('limited').hidden = all;
+  byId('consentLabel').textContent = all ?
+    '我同意把本人自聊的全部新文字和内嵌图片发给所选 Gemini，并以本人身份回发。' :
+    '我同意把指定问题和同条消息内的图片发给所选 Gemini，并以本人身份回发。';
+  byId('usage').textContent = all ? '直接发文字、图片或图文。回复以【Gemini】开头。' :
+    '例如「Gemini，请读图」，截图粘贴在同一条消息里。';
+  byId('stopHint').textContent = all ? '发「停止转发」或点「停止转发」即可关闭，旧消息不转发。' :
+    '发「结束问答」结束文字追问。停用所有转发请点停止按钮。';
+}
+function resetConsent() {
+  byId('consent').checked = false;
+  byId('toggle').disabled = true;
+}
 function render(s) {
+  const wasRunning = running;
   running = ['ready', 'waiting', 'posting'].includes(s?.stage);
-  byId('state').textContent = stages[s?.stage] || '暂不可用';
+  if (running) byId('allMessages').checked = s.allMessages === true;
+  if (wasRunning && !running) {
+    byId('allMessages').checked = false;
+    byId('photosOnly').checked = false;
+    resetConsent();
+  }
+  describeScope();
+  byId('state').textContent = (stages[s?.stage] || '暂不可用') +
+    (running && s.allMessages ? ' · 全部新消息' : '');
   byId('detail').className = s?.stage === 'error' ? 'error' : '';
   byId('detail').textContent = reasons[s?.code] || (running ?
     '请保留两个专用标签页。切换聊天、编辑草稿或登录失效可能使转发暂停。' :
@@ -42,30 +67,68 @@ async function request(data) {
   catch { render({ stage: 'error', code: 'session' }); }
 }
 async function init() {
+  const installed = chrome.runtime.getManifest().version;
+  byId('version').textContent = 'v' + installed;
+  if (installed !== panelVersion) {
+    // An unpacked extension can have new panel files while Edge is still
+    // serving the previous worker and content scripts. Do not mix versions.
+    byId('state').textContent = '本地更新可用';
+    byId('setup').hidden = true;
+    byId('detail').textContent = '本地文件已更新至 ' + panelVersion +
+      '。请等当前回答完成后再应用。更新会停止旧会话，随后请刷新 Teams 与 Gemini 网页并重新绑定。';
+    const apply = byId('applyUpdate');
+    apply.hidden = false;
+    apply.onclick = async () => {
+      apply.disabled = true;
+      try {
+        const status = await chrome.runtime.sendMessage({ type: 'status' });
+        if (['waiting', 'posting'].includes(status.stage)) {
+          byId('detail').textContent = '正在处理消息。请等本轮回发后再应用更新。';
+          apply.disabled = false;
+          return;
+        }
+        await chrome.runtime.sendMessage({ type: 'stop' });
+        chrome.runtime.reload();
+      } catch {
+        byId('detail').textContent = '请从浏览器扩展管理页重新加载自聊助手，然后刷新两个网页。';
+        apply.disabled = false;
+      }
+    };
+    return;
+  }
   byId('refresh').onclick = () => location.reload();
   const { prefs } = await chrome.storage.local.get('prefs');
   byId('mode').value = prefs?.site ? prefs.mode : 'neon-first';
   byId('site').value = prefs?.site || 'school';
   byId('site').onchange = () => {
     byId('teamsLink').href = byId('site').value === 'school' ? 'https://teams.cloud.microsoft/' : 'https://teams.live.com/';
+    byId('allMessages').checked = false;
+    byId('photosOnly').checked = false;
+    resetConsent();
+    describeScope();
   };
   byId('site').onchange();
   byId('follow').checked = !!prefs?.follow;
   const options = await chrome.runtime.sendMessage({ type: 'candidates' });
   const { relay } = await chrome.storage.session.get('relay');
+  byId('allMessages').checked = relay?.allMessages === true;
   byId('photosOnly').checked = relay?.photosOnly === true;
+  describeScope();
   const target = byId('target');
   if (relay?.id) target.add(new Option('已绑定 · 标签页 ' + relay.gemini.tab, relay.gemini.doc));
   else {
     if (options.length !== 1) target.add(new Option(options.length ? '请选择一个空白对话' : '未找到空白对话', ''));
     for (const p of options) target.add(new Option(p.label + ' · 标签页 ' + p.tab, p.doc));
   }
-  byId('consent').onchange = target.onchange = () => {
+  byId('allMessages').onchange = () => { resetConsent(); describeScope(); };
+  byId('photosOnly').onchange = byId('follow').onchange = target.onchange = resetConsent;
+  byId('consent').onchange = () => {
     byId('toggle').disabled = !byId('consent').checked || !target.value;
   };
   byId('toggle').onclick = async () => {
     const data = running ? { type: 'stop' } : {
       type: 'start', mode: byId('mode').value, site: byId('site').value, geminiDoc: target.value,
+      allMessages: byId('allMessages').checked,
       photosOnly: byId('photosOnly').checked, follow: byId('follow').checked, consent: byId('consent').checked,
     };
     byId('consent').checked = false;

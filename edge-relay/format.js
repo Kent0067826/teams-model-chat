@@ -72,9 +72,10 @@ const RelayFormat = (() => {
   }
   function post(part, label, index, count) {
     Relay.demand(check(part), 'format');
-    const header = '【Gemini 网页】' + label + (count > 1 ? ' (' + (index + 1) + '/' + count + ')' : '');
+    const header = '【Gemini】' + (label ? ' ' + label : '') +
+      (count > 1 ? ' (' + (index + 1) + '/' + count + ')' : '');
     const rich = /<(?:p|h[1-6]|ul|ol|pre|table|blockquote|b|i|em|strong|code)>/.test(part.html);
-    const plain = header + (rich ? '\n' : label ? ' · ' : '') + part.plain;
+    const plain = header + (rich ? '\n' : label ? ' · ' : ' ') + part.plain;
     const html = rich ? '<p><strong>' + escape(header) + '</strong></p>' + part.html : '';
     return { plain, html };
   }

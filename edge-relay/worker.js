@@ -39,17 +39,21 @@ async function start(s, req) {
     const site = req.site === 'personal' ? 'personal' : 'school';
     const teams = await peer(site);
     const gemini = await peer('gemini', req.geminiDoc);
-    const prefs = { site, mode: req.mode, follow: req.follow === true };
-    // Uploading every new photo without a prefix needs a fresh choice on each start.
-    const next = { id: crypto.randomUUID(), teams, gemini, ...prefs, photosOnly: req.photosOnly === true,
+    const allMessages = req.allMessages === true;
+    const prefs = { site, mode: req.mode, follow: !allMessages && req.follow === true };
+    // Broad forwarding scopes last for this binding only. Never silently
+    // transfer them to another account or enable them on browser restart.
+    const next = { id: crypto.randomUUID(), teams, gemini, ...prefs, allMessages,
+      photosOnly: allMessages || req.photosOnly === true,
       stage: 'ready', used: [] };
     await put(next);
     await chrome.storage.local.set({ prefs });
     for (const p of [gemini, teams]) {
-      const ack = await tell(p, { type: 'arm', id: next.id, follow: next.follow, photosOnly: next.photosOnly });
-      if (!ack?.ok) throw Error('bind');
+      const ack = await tell(p, { type: 'arm', id: next.id, follow: next.follow,
+        photosOnly: next.photosOnly, allMessages });
+      if (!ack?.ok || (p === teams && allMessages && ack.allMessages !== true)) throw Error('bind');
     }
-    return { stage: 'ready' };
+    return { stage: 'ready', allMessages };
   } catch (error) {
     const code = ['teams', 'gemini'].includes(error.message) ? error.message : 'bind';
     await stop(await get(), code);
@@ -73,9 +77,14 @@ async function handle(msg, sender) {
         if (status.some(r => !r?.ok) || (s.since && Date.now() - s.since > 480000)) throw Error();
       } catch { await stop(s, 'session'); return { stage: 'error', code: 'session' }; }
     }
-    return { stage: s.stage, code: s.code, lastMode: s.lastMode, lastImages: s.lastImages, lastParts: s.lastParts };
+    return { stage: s.stage, code: s.code, allMessages: s.allMessages, lastMode: s.lastMode,
+      lastImages: s.lastImages, lastParts: s.lastParts };
   }
   if (!s.id || msg.id !== s.id || (!from(s.teams, sender) && !from(s.gemini, sender))) return { ok: false };
+  if (msg.type === 'stopFromChat' && from(s.teams, sender) && s.allMessages) {
+    await stop(s);
+    return { ok: true };
+  }
   if (msg.type === 'fail') { await stop(s, msg.code || 'session'); return { ok: false }; }
   try {
     if (msg.type === 'ask' && from(s.teams, sender) && s.stage === 'ready') {
@@ -146,5 +155,5 @@ chrome.tabs.onUpdated.addListener((id, change) => {
   if (change.discarded) disconnect(id);
 });
 chrome.runtime.onInstalled?.addListener(event => {
-  if (event.reason === 'install') chrome.runtime.openOptionsPage();
+  if (['install', 'update'].includes(event.reason)) chrome.runtime.openOptionsPage();
 });

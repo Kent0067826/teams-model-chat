@@ -38,10 +38,13 @@ const Relay = (() => {
     demand(paste ? RelayFormat.matches(editor, value) :
       text(editor).replace(/\s+/g, ' ') === value.replace(/\s+/g, ' '), 'input');
   }
-  function parse(value, open) {
+  function parse(value, open, allMessages = false) {
     const message = clean(value);
-    if (!message || message.startsWith('【Gemini 网页】')) return null;
-    if (message === '结束问答') return { stop: true };
+    if (!message || /^【Gemini(?: 网页)?】/i.test(message)) return null;
+    if (message === '结束问答' || (allMessages && message === '停止转发')) return { stop: true };
+    // In the full self-chat mode even questions about Gemini or other
+    // assistants, slash-prefixed code and headings belong to the question.
+    if (allMessages) return { prompt: message, mode: '' };
     const match = /^gemini(?:\s*(自动|日常|深入|代码|neon))?[\s，,:：]+([\s\S]+)$/i.exec(message);
     if (!match && (!open || /^(?:claude|gemini|\/|【)/i.test(message))) return null;
     const prompt = (match ? match[2] : message).trim();

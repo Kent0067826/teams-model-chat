@@ -7,6 +7,8 @@
   const sendSelector = 'button[data-tid="sendMessageCommands-send"],button[data-tid="newMessageCommands-send"]';
   const last = list => [...list.querySelectorAll(rowSelector)].at(-1);
   const mid = row => row?.getAttribute('data-mid') || '';
+  const rows = list => [...list.querySelectorAll(rowSelector)];
+  const findMessage = (s, key) => s.allMessages ? rows(s.list).find(row => mid(row) === key) : last(s.list);
   const body = row => row?.querySelector('[id="content-' + mid(row) + '"]');
   const nearEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   const onlyMe = title => !!title?.closest('[id="chat-header-48:notes"]') &&
@@ -38,7 +40,7 @@
     clear();
     fail(s.id, error);
   }
-  function read(row, photosOnly) {
+  function read(row, s) {
     const node = body(row);
     const wrapper = row.closest('[data-testid="message-wrapper"]') || row;
     if (!node || !node.getClientRects().length || wrapper.querySelector(
@@ -50,7 +52,7 @@
     const explicit = /^gemini(?:[\s，,:：]|$)/i.test(value);
     // Images must be inside this exact new message. No avatars, files, quotes,
     // link previews, ambient notes or images from surrounding messages.
-    if (images.length && !explicit && !(photosOnly && !value)) return;
+    if (images.length && !s.allMessages && !explicit && !(s.photosOnly && !value)) return;
     if (!images.length && wrapper.querySelector('[data-tid*="attachment"]')) {
       demand(!explicit, 'image');
       return;
@@ -58,7 +60,7 @@
     for (const el of node.querySelectorAll('*')) {
       const visual = images.length && (el.tagName === 'IMG' || el.querySelector('img'));
       if (visual && /^(IMG|P|DIV|SPAN|FIGURE|PICTURE|BUTTON)$/.test(el.tagName)) continue;
-      if (!/^(P|DIV|SPAN|BR|B|STRONG|EM|I|U|UL|OL|LI|H[1-6]|PRE|CODE)$/.test(el.tagName) ||
+      if (!/^(P|DIV|SPAN|BR|B|STRONG|EM|I|U|S|UL|OL|LI|H[1-6]|PRE|CODE|A|TABLE|THEAD|TBODY|TR|TH|TD)$/.test(el.tagName) ||
           el.matches('[hidden],[aria-hidden="true"],[contenteditable="false"]')) return;
     }
     return { value, images };
@@ -93,12 +95,12 @@
     const j = s.job;
     if (!j || !valid(s) || (requireEnd && !nearEnd(s.list)) || extras()) return false;
     if (j.echo) {
-      const latest = last(s.list);
+      const latest = findMessage(s, j.echo.key);
       return mid(latest) === j.echo.key && RelayFormat.matches(body(latest), j.echo.plain);
     }
-    const row = last(s.list);
+    const row = findMessage(s, j.mid);
     if (mid(row) !== j.mid || (row !== j.row && !j.images.length)) return false;
-    const now = read(row, s.photosOnly);
+    const now = read(row, s);
     if (now?.value !== j.value || now.images.length !== j.images.length) return false;
     // Teams replaces local previews with server-backed blobs. A refreshed URL
     // or remounted image is safe only if it renders the exact PNG we submitted.
@@ -113,22 +115,55 @@
     j.row = row;
     return true;
   }
+  const fresh = (s, key, now) => /^\d{13}$/.test(key) && Number(key) > s.high &&
+    Number(key) > s.since && now - Number(key) <= 90000 && Number(key) - now <= 20000;
+  function collect(s) {
+    // Retain only identifiers in memory. Re-read the exact visible row when
+    // it is its turn and never take a neighbouring row in its place.
+    const now = Date.now();
+    for (const row of rows(s.list)) {
+      const key = mid(row);
+      if (!fresh(s, key, now) || !body(row) || s.pending.has(key)) continue;
+      s.pending.add(key);
+    }
+  }
+  async function stopFromChat(s) {
+    clear();
+    await chrome.runtime.sendMessage({ type: 'stopFromChat', id: s.id });
+  }
   async function scan(s) {
     if (current !== s) return;
     demand(valid(s));
-    if (s.job || !nearEnd(s.list)) return;
-    const row = last(s.list);
-    const key = mid(row);
-    if (!row || !/^\d{13}$/.test(key) || Number(key) <= s.high) return;
+    if (!nearEnd(s.list)) return;
+    if (s.allMessages) {
+      collect(s);
+      for (const key of s.pending) {
+        const row = findMessage(s, key);
+        if (row && /^(停止转发|结束问答)$/.test(text(body(row)))) {
+          const note = read(row, s);
+          if (note && !note.images.length) return stopFromChat(s);
+        }
+      }
+    }
+    if (s.job) return;
     const now = Date.now();
-    if (Number(key) <= s.since || now - Number(key) > 90000 || Number(key) - now > 20000) return;
-    const message = read(row, s.photosOnly);
+    const key = s.allMessages ? [...s.pending].sort()[0] : mid(last(s.list));
+    if (!key || (!s.allMessages && !fresh(s, key, now))) return;
+    const row = findMessage(s, key);
+    demand(row && mid(row) === key, 'changed');
+    const message = read(row, s);
+    if (s.allMessages) {
+      s.pending.delete(key);
+      if (s.pending.size) schedule(s);
+      // A non-message (card, quote, unsupported markup) must not stall the queue.
+      if (!message) s.high = Number(key);
+    }
     if (!message || (!message.value && !message.images.length)) return;
     const { value, images } = message;
     s.high = Number(key);
     const req = images.length && (!value || /^gemini[\s，,:：]*$/i.test(value))
       ? { prompt: '请看所附图片。如果图里有题目，按题目要求直接作答；否则简要描述可见内容。按原方向仔细核对数字和文字，看不清的地方请明确指出，不要猜测。', mode: '' }
-      : parse(value, s.follow && now < s.until && !images.length);
+      : parse(value, s.follow && now < s.until && !images.length, s.allMessages);
     if (!req) return;
     if (req.stop) { s.until = 0; return; }
     demand(empty(s.editor) && !extras(), 'draft');
@@ -162,14 +197,17 @@
       await wait(150);
     }
     demand(same(s) && RelayFormat.matches(s.editor, post.plain));
+    const before = Number(mid(last(s.list)));
     press(one(sendSelector));
     for (let i = 0; i < 24; i++) {
       await wait(500);
       demand(valid(s));
-      const row = last(s.list);
-      if (!/^\d{13}$/.test(mid(row)) || Number(mid(row)) <= s.high || !empty(s.editor) || !body(row)) continue;
+      if (!empty(s.editor)) continue;
+      const row = s.allMessages ? rows(s.list).find(r =>
+        Number(mid(r)) > before && RelayFormat.matches(body(r), post.plain)) : last(s.list);
+      if (!/^\d{13}$/.test(mid(row)) || Number(mid(row)) <= before || !body(row)) continue;
       demand(RelayFormat.matches(body(row), post.plain) && !row.querySelector('[data-tid*="failed"]'), 'uncertain');
-      s.high = Number(mid(row));
+      if (!s.allMessages) s.high = Number(mid(row));
       s.job.echo = { key: mid(row), plain: post.plain };
       return;
     }
@@ -199,12 +237,14 @@
       const found = locate();
       if (!found) { respond({ ok: false }); return; }
       clear();
-      const s = current = { ...found, id: msg.id, follow: msg.follow, photosOnly: msg.photosOnly === true };
+      const s = current = { ...found, id: msg.id, follow: msg.follow, photosOnly: msg.photosOnly === true,
+        allMessages: msg.allMessages === true, pending: new Set() };
       s.observer = new MutationObserver(() => schedule(s));
-      s.observer.observe(s.list, { childList: true, subtree: true, characterData: true });
+      s.observer.observe(s.list, { childList: true, subtree: true, characterData: true,
+        attributes: true, attributeFilter: ['src', 'data-mid'] });
       s.observer.observe(s.title, { childList: true, subtree: true, characterData: true });
       s.observer.observe(document.head, { childList: true, subtree: true, characterData: true });
-      respond({ ok: true });
+      respond({ ok: true, allMessages: s.allMessages });
       return;
     }
     const s = current;

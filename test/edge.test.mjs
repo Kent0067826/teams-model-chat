@@ -25,6 +25,12 @@ test('prefix, follow-up, opt-out, other providers and answer loop prevention', (
   assert.equal(shared.parse('普通消息', false), null);
   assert.equal(shared.parse('继续说', true).prompt, '继续说');
   assert.equal(shared.parse('【Gemini 网页】Gemini，问题', true), null);
+  for (const msg of ['【Gemini】 Neon\nanswer', '【Gemini 网页】Neon old']) {
+    assert.equal(shared.parse(msg, true, true), null);
+  }
+  for (const msg of ['直接发问', 'Gemini 和其他模型有什么区别？', 'Claude 是什么？', '/path', '【作业】说明']) {
+    assert.equal(shared.parse(msg, false, true).prompt, msg);
+  }
   assert.equal(shared.parse('Claude 请回答', true), null);
   assert.equal(shared.parse('结束问答', true).stop, true);
   assert.equal(shared.parse('Gemini，问题', false).prompt, '问题');
@@ -38,6 +44,64 @@ test('prefix, follow-up, opt-out, other providers and answer loop prevention', (
     assert.equal(shared.identifyMode(option), choice);
   }
   assert.equal(shared.identifyMode('Something new'), '');
+});
+
+async function panel(version = JSON.parse(code('manifest.json')).version) {
+  const { document } = parseHTML(code('popup.html'));
+  const get = id => document.getElementById(id);
+  const actions = [];
+  const chrome = {
+    storage: { local: { get: async () => ({}) }, session: { get: async () => ({}) },
+      onChanged: { addListener() {} } },
+    runtime: {
+      getManifest: () => ({ version }),
+      reload: () => actions.push('reload'),
+      sendMessage: async data => {
+        actions.push(data);
+        if (data.type === 'candidates') return [{ label: 'Demo', tab: 2, doc: 'testdoc' }];
+        return data.type === 'start' ? { stage: 'ready', allMessages: data.allMessages } : { stage: 'off' };
+      },
+    },
+  };
+  for (const el of document.querySelectorAll('select')) {
+    Object.defineProperty(el, 'value', { writable: true, value: '' });
+    el.add = option => { el.value = option.value; };
+  }
+  runInNewContext(code('popup.js'), { document, chrome, Option: class {
+    constructor(label, value) { this.value = value; }
+  } });
+  await delay(12);
+  return { get, actions };
+}
+
+test('the direct scope is explicit, consent resets on scope change and the panel shows the active mode', async () => {
+  const { get, actions } = await panel();
+  assert.equal(get('setup').hidden, false);
+  assert.equal(get('allMessages').checked, false);
+  get('consent').checked = true;
+  get('consent').onchange();
+  assert.equal(get('toggle').disabled, false);
+  get('allMessages').checked = true;
+  get('allMessages').onchange();
+  assert.equal(get('limited').hidden, true);
+  assert.equal(get('toggle').disabled, true);
+  assert.equal(get('consent').checked, false);
+  get('consent').checked = true;
+  get('consent').onchange();
+  await get('toggle').onclick();
+  assert.equal(actions.at(-1).allMessages, true);
+  assert.equal(actions.at(-1).site, 'school');
+  assert.equal(actions.at(-1).mode, 'neon-first');
+  assert.match(get('state').textContent, /已就绪 · 全部新消息/);
+});
+
+test('an unpacked panel with mismatched scripts cannot start or reload without an explicit update click', async () => {
+  const { get, actions } = await panel('0.2.0');
+  assert.equal(get('setup').hidden, true);
+  assert.equal(get('applyUpdate').hidden, false);
+  assert.deepEqual(actions, []);
+  await get('applyUpdate').onclick();
+  assert.deepEqual(actions.map(item => item.type || item), ['status', 'stop', 'reload']);
 });
 
 // Drive the actual worker and both actual content scripts in three isolated
@@ -214,7 +278,7 @@ test('two web turns, fresh service worker, no duplicate replies or persisted con
   h.add('what next?');
   await until(() => h.answers.length === 2 && h.session.relay.stage === 'ready');
   assert.deepEqual(h.questions, ['example prompt', 'what next?']);
-  assert.deepEqual(h.answers, ['【Gemini 网页】answer 1', '【Gemini 网页】answer 2']);
+  assert.deepEqual(h.answers, ['【Gemini】 answer 1', '【Gemini】 answer 2']);
   assert.doesNotMatch(JSON.stringify([h.session, h.local]), /example prompt|what next|answer 1|personal note/);
   h.advance(600001);
   h.add('unrelated');
@@ -348,6 +412,85 @@ test('standalone images only work after an explicit session opt-in and the recei
   assert.doesNotMatch(JSON.stringify(receipt), /识别|iVBOR|answer/);
   await h.popup({ type: 'stop' });
   assert.equal(h.session.relay.photosOnly, undefined);
+});
+
+const direct = { ...start, site: 'school', allMessages: true, mode: 'neon-first' };
+test('all new self messages work immediately and after idle periods, with no opt-in leak or echo loop', async () => {
+  const h = harness('https://teams.cloud.microsoft');
+  modeMenu(h);
+  h.add('private history');
+  photo(h, '');
+  assert.equal((await h.popup(direct)).stage, 'ready');
+  assert.equal((await h.popup({ type: 'status' })).allMessages, true);
+  assert.equal(h.local.prefs.allMessages, undefined);
+  h.add('算一下七乘八');
+  await until(() => h.answers.length === 1 && h.session.relay.stage === 'ready');
+  h.advance(3600000);
+  h.reboot();
+  photo(h, '这里面的色块是什么颜色？');
+  await until(() => h.answers.length === 2 && h.session.relay.stage === 'ready');
+  photo(h, '');
+  await until(() => h.answers.length === 3 && h.session.relay.stage === 'ready');
+  h.add('【Gemini 网页】old answer');
+  h.add('【Gemini】 Neon\nassistant reply');
+  await delay(65);
+  assert.deepEqual(h.questions.slice(0, 2), ['算一下七乘八', '这里面的色块是什么颜色？']);
+  assert.equal(h.questions.length, 3);
+  assert.match(h.questions[2], /图片/);
+  assert.equal(h.controls.uploads.length, 2);
+  assert.ok(h.answers.every(v => v.startsWith('【Gemini】 Neon')));
+  assert.doesNotMatch(JSON.stringify([h.session, h.local]), /private history|色块|算一下|iVBOR/);
+  h.add('停止转发');
+  await until(() => h.session.relay.stage === 'off');
+  h.add('new private note');
+  await delay(40);
+  assert.equal(h.questions.length, 3);
+  assert.equal(h.session.relay.allMessages, undefined);
+});
+
+test('a burst of direct questions is processed in order, including arrivals during generation and paste', async () => {
+  const h = harness('https://teams.cloud.microsoft');
+  modeMenu(h);
+  h.controls.pause = true;
+  await h.popup(direct);
+  h.add('first');
+  h.add('second');
+  await until(() => h.questions.length === 1);
+  photo(h, 'third');
+  await delay(35);
+  h.controls.onPaste = () => {
+    h.controls.onPaste = null;
+    h.add('fourth');
+  };
+  h.controls.pause = false;
+  h.complete();
+  await until(() => h.answers.length === 4 && h.session.relay.stage === 'ready');
+  await delay(45);
+  assert.deepEqual(h.questions, ['first', 'second', 'third', 'fourth']);
+  assert.equal(h.controls.uploads.length, 1);
+  assert.equal(h.answers.length, 4);
+});
+
+test('direct forwarding still stops for a chat change, source edit, a draft, or a stop command in flight', async () => {
+  for (const event of ['switch', 'edit', 'draft', 'stop']) {
+    const h = harness('https://teams.cloud.microsoft');
+    modeMenu(h);
+    h.controls.pause = true;
+    await h.popup(direct);
+    const row = h.add('first');
+    await until(() => h.questions.length === 1);
+    if (event === 'switch') h.t.d.querySelector('h2').textContent = 'Not self';
+    if (event === 'edit') row.querySelector('p').textContent = 'modified';
+    if (event === 'draft') h.composer.textContent = 'unfinished';
+    if (event === 'stop') {
+      h.add('停止转发');
+      await until(() => h.session.relay.stage === 'off');
+    }
+    h.complete();
+    await until(() => ['error', 'off'].includes(h.session.relay.stage));
+    assert.deepEqual(h.questions, ['first']);
+    assert.equal(h.answers.length, 0);
+  }
 });
 
 test('a different chat, new message or user stopping during generation prevents posting', async () => {
