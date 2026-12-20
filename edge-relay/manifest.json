@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Teams 自聊 · Gemini 网页助手",
+  "version": "0.1.0",
+  "description": "在本人 Teams 自聊与专用 Gemini 网页对话之间转发指定的纯文字问题。需要手动开启。",
+  "permissions": ["storage"],
+  "host_permissions": ["https://teams.live.com/*", "https://gemini.google.com/*"],
+  "action": { "default_popup": "popup.html", "default_title": "Teams 网页助手" },
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://teams.live.com/*"],
+      "js": ["shared.js", "teams.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["shared.js", "gemini.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

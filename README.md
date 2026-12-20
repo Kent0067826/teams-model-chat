@@ -1,8 +1,20 @@
 # Teams Model Chat
 
+## 个人版 Teams · 不用模型 API 的实验版
+
+[下载 Edge 扩展 ZIP](https://github.com/Kent0067826/teams-model-chat/releases/download/edge-v0.1.0/Teams-Gemini-Edge-0.1.0.zip) · [安装步骤与模式选择](edge-relay/README.txt) · [扩展源码](edge-relay)
+
+专用电脑上的 Edge 开着个人 Teams 自聊和一个空白的 Gemini 网页。开启扩展后，从同一账号另一台设备的自聊里发「Gemini，解释一下光年」。想直接追问，可以启用 10 分钟连续追问。只转发文字，不需要配置 API 密钥。每次浏览器重启都需要重新绑定。组织版机器人见下方。
+
+这个实验使用网页界面。扩展已通过模拟页面测试，真实网页的完整扩展运行仍需验证。界面变化、登录过期、电脑休眠或标签页被丢弃都会中断工作。后台按事件唤醒，浏览器会话状态用于恢复处理进度。[Edge 本地加载](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading) · [扩展后台的生命周期](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
+
+请确认账号和组织允许这种使用方式。只有本人自聊和专用 Gemini 会话适用。网页仍按自身订阅及限额处理问题。扩展不操作 Claude 网页，[Anthropic 个人版条款](https://www.anthropic.com/legal/consumer-terms)限制未经明确许可的自动访问。[Google 服务条款](https://policies.google.com/terms)也适用。重建扩展包可运行 `pnpm run package:edge`。
+
+## 组织版 Teams · 使用模型 API 的独立机器人
+
 在 Microsoft Teams 里打开 **Model Chat**，像给联系人发消息一样向 Claude 或 Gemini 提问。也可以把机器人加到专用群聊，用 @提及 发问。部署完成后，提问者只需要 Teams。
 
-**当前状态**　这是面向单个 Microsoft Entra 组织的示例项目。仓库包含可运行的服务端、Teams 应用打包工具和中文研究笔记。已用模拟模型及 Teams SDK 做本地测试，尚未在真实租户中完成模型对话。仓库本身不提供在线服务、模型额度或登录凭据。
+**组织版当前状态**　机器人面向单个 Microsoft Entra 组织。仓库包含可运行的服务端、Teams 应用打包工具和中文研究笔记。已用模拟模型及 Teams SDK 做本地测试，尚未在真实租户中完成机器人模型对话。仓库本身不提供在线服务、模型额度或登录凭据。
 
 ## 先选一种用法
 

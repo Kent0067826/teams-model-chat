@@ -1,0 +1,21 @@
+* { box-sizing: border-box }
+body { width: 348px; margin: 0; color: #123539; background: #fbfcfc; font: 14px/1.55 system-ui,"Microsoft YaHei",sans-serif }
+header { display:flex; justify-content:space-between; align-items:center; padding: 15px 19px; background:#113d41; color:white; font-size:18px }
+header span { background:#ffffff21; border-radius:14px; font-size:12px; padding:3px 10px }
+main { padding: 16px 19px 18px }
+p { margin:0 0 10px }
+p.error { color:#9f361d }
+.links { display:flex; justify-content:space-between; margin-bottom:14px }
+a { color:#006e65; font-weight:600; text-underline-offset:3px }
+fieldset { border:0; margin:0; padding:0 }
+select, button { width:100%; border-radius:8px; font:inherit; padding:8px 10px }
+select { margin:6px 0; background:white; border:1px solid #acbfbe }
+.option { display:flex; gap:8px; margin:9px 0; font-size:13px }
+input { margin:3px 0; accent-color:#09685e; flex-shrink:0; width:16px; height:16px }
+section { margin-top:14px; background:#e7f3f1; padding:11px 13px; border-radius:9px; font-size:13px }
+section strong,small { display:block; margin:2px 0 5px }
+small { margin:6px 0 1px; font-size:12px; color:#426260 }
+button { margin-top:15px; border:none; color:white; background:#00695e; font-weight:600; cursor:pointer }
+button:disabled { background:#637a78; cursor:default }
+button.stop { background:#9b3d26 }
+button:not(:disabled):hover { filter:brightness(1.12) }

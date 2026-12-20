@@ -1,0 +1,125 @@
+// No permanent process is required. Persist only routing state for this
+// browser session. Each event finishes quickly, including long model calls.
+const hosts = { teams: 'https://teams.live.com', gemini: 'https://gemini.google.com' };
+const configModes = ['page', 'auto', 'fast', 'deep', 'code'];
+const get = async () => (await chrome.storage.session.get('relay')).relay || { stage: 'off' };
+async function put(state) {
+  await chrome.storage.session.set({ relay: state });
+  const badge = { ready: 'ON', waiting: '...', posting: '...', error: '!' }[state.stage] || '';
+  await chrome.action.setBadgeText({ text: badge });
+  await chrome.action.setBadgeBackgroundColor({ color: state.stage === 'error' ? '#A43728' : '#116355' });
+}
+const tell = (peer, data) => chrome.tabs.sendMessage(peer.tab, data, { documentId: peer.doc });
+async function stop(s, code = '') {
+  await put({ stage: code ? 'error' : 'off', code });
+  if (s.id) await Promise.allSettled([s.teams, s.gemini].map(p => tell(p, { type: 'stop', id: s.id })));
+}
+async function peer(name) {
+  const tabs = await chrome.tabs.query({ url: hosts[name] + '/*' });
+  if (tabs.length !== 1 || tabs[0].discarded || tabs[0].incognito) throw Error(name);
+  const tab = tabs[0].id;
+  // Binding keys are per-document and cannot be reused by a reloaded tab.
+  const info = await chrome.tabs.sendMessage(tab, { type: 'probe' }, { frameId: 0 });
+  if (!info?.ok || !info.doc) throw Error(name);
+  return { tab, doc: info.doc };
+}
+async function start(s, req) {
+  await stop(s);
+  if (!configModes.includes(req.mode) || req.consent !== true) return { stage: 'off' };
+  try {
+    const teams = await peer('teams');
+    const gemini = await peer('gemini');
+    const prefs = { mode: req.mode, follow: req.follow === true };
+    const next = { id: crypto.randomUUID(), teams, gemini, ...prefs, stage: 'ready', used: [] };
+    await put(next);
+    await chrome.storage.local.set({ prefs });
+    for (const p of [gemini, teams]) {
+      const ack = await tell(p, { type: 'arm', id: next.id, follow: next.follow });
+      if (!ack?.ok) throw Error('bind');
+    }
+    return { stage: 'ready' };
+  } catch (error) {
+    const code = ['teams', 'gemini'].includes(error.message) ? error.message : 'bind';
+    await stop(await get(), code);
+    return { stage: 'error', code };
+  }
+}
+function from(peer, sender) {
+  return sender.tab?.id === peer.tab && sender.documentId === peer.doc && sender.frameId === 0;
+}
+async function handle(msg, sender) {
+  if (sender.id !== chrome.runtime.id) return { ok: false };
+  const s = await get();
+  const popup = sender.url === chrome.runtime.getURL('popup.html');
+  if (popup && msg.type === 'start') return start(s, msg);
+  if (popup && msg.type === 'stop') { await stop(s); return { stage: 'off' }; }
+  if (popup && msg.type === 'status') {
+    if (s.id) {
+      try {
+        const status = await Promise.all([s.teams, s.gemini].map(p => tell(p, { type: 'health', id: s.id })));
+        if (status.some(r => !r?.ok) || (s.since && Date.now() - s.since > 240000)) throw Error();
+      } catch { await stop(s, 'session'); return { stage: 'error', code: 'session' }; }
+    }
+    return { stage: s.stage, code: s.code };
+  }
+  if (!s.id || msg.id !== s.id || (!from(s.teams, sender) && !from(s.gemini, sender))) return { ok: false };
+  if (msg.type === 'fail') { await stop(s, msg.code || 'session'); return { ok: false }; }
+  try {
+    if (msg.type === 'ask' && from(s.teams, sender) && s.stage === 'ready') {
+      if (!/^\d{13}$/.test(msg.mid) || (s.last && Number(msg.mid) <= Number(s.last)) ||
+          !msg.prompt || [...msg.prompt].length > 4000 || (msg.mode && !configModes.includes(msg.mode))) throw Error('format');
+      const now = Date.now();
+      const used = s.used.filter(t => now - t < 60000);
+      if (used.length >= 6) throw Error('rate');
+      await put({ ...s, stage: 'waiting', last: msg.mid, since: now, used: [...used, now] });
+      const result = await tell(s.gemini, {
+        type: 'ask', id: s.id, mid: msg.mid, prompt: msg.prompt, mode: msg.mode || s.mode,
+      });
+      if (!result?.ok) throw Error();
+      return { ok: true };
+    }
+    if (msg.type === 'guard' && from(s.gemini, sender) && s.stage === 'waiting' && msg.mid === s.last) {
+      return await tell(s.teams, { type: 'guard', id: s.id, mid: s.last });
+    }
+    if (msg.type === 'answer' && from(s.gemini, sender) && s.stage === 'waiting' && msg.mid === s.last) {
+      if (!msg.answer || [...msg.answer].length > 3400) throw Error('size');
+      await put({ ...s, stage: 'posting' });
+      const result = await tell(s.teams, { type: 'answer', id: s.id, mid: s.last, answer: msg.answer });
+      if (!result?.ok) throw Error();
+      return { ok: true };
+    }
+    if (msg.type === 'echo' && from(s.teams, sender) && s.stage === 'posting' && msg.mid === s.last) {
+      await put({ ...s, stage: 'ready', since: 0 });
+      return { ok: true };
+    }
+  } catch (error) {
+    await stop(s, ['format', 'rate', 'size'].includes(error.message) ? error.message : 'session');
+  }
+  return { ok: false };
+}
+
+// Serialize state transitions, not generation. Tab handlers acknowledge before
+// doing asynchronous work so the worker can sleep between events.
+let events = Promise.resolve();
+const queue = task => {
+  const result = events.then(task);
+  events = result.catch(() => {});
+  return result;
+};
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (msg.type === 'identify') {
+    if (sender.id === chrome.runtime.id && sender.tab && sender.frameId === 0 &&
+        Object.values(hosts).includes(sender.origin)) respond({ doc: sender.documentId });
+    return false;
+  }
+  queue(() => handle(msg, sender)).then(respond, () => respond({ ok: false, stage: 'error', code: 'session' }));
+  return true;
+});
+const disconnect = tab => queue(async () => {
+  const s = await get();
+  if (s.id && [s.teams.tab, s.gemini.tab].includes(tab)) await stop(s, 'session');
+});
+chrome.tabs.onRemoved.addListener(disconnect);
+chrome.tabs.onUpdated.addListener((id, change) => {
+  if (change.discarded) disconnect(id);
+});

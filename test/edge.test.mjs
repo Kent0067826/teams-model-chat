@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseHTML } from 'linkedom';
+import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+
+const code = file => readFileSync(new URL('../edge-relay/' + file, import.meta.url), 'utf8');
+const shared = runInNewContext(code('shared.js') + '\nRelay');
+const start = { type: 'start', mode: 'page', follow: false, consent: true };
+
+test('extension is restricted to the two web origins and packaged scripts', () => {
+  const m = JSON.parse(code('manifest.json'));
+  assert.equal(m.manifest_version, 3);
+  assert.deepEqual(m.permissions, ['storage']);
+  assert.deepEqual(m.host_permissions, ['https://teams.live.com/*', 'https://gemini.google.com/*']);
+  assert.deepEqual(m.content_scripts.flatMap(c => c.matches), m.host_permissions);
+  for (const f of ['worker.js', 'shared.js', 'gemini.js', 'teams.js', 'popup.js']) {
+    assert.doesNotMatch(code(f), /fetch\(|XMLHttpRequest|document\.cookie|navigator\.clipboard|localStorage/);
+  }
+});
+
+test('prefix, follow-up, opt-out, other providers and answer loop prevention', () => {
+  assert.equal(shared.parse('普通消息', false), null);
+  assert.equal(shared.parse('继续说', true).prompt, '继续说');
+  assert.equal(shared.parse('【Gemini 网页】Gemini，问题', true), null);
+  assert.equal(shared.parse('Claude 请回答', true), null);
+  assert.equal(shared.parse('结束问答', true).stop, true);
+  assert.equal(shared.parse('Gemini，问题', false).prompt, '问题');
+  for (const [word, option, choice] of [
+    ['自动', '自动', 'auto'], ['日常', '日常帮助\n氦', 'fast'],
+    ['深入', '更深入的分析\nNeon', 'deep'], ['代码', '代码和复杂工作\nCarbon', 'code'],
+  ]) {
+    const req = shared.parse('Gemini ' + word + '，例子', false);
+    assert.equal(req.mode, choice);
+    assert.equal(req.prompt, '例子');
+    assert.equal(shared.identifyMode(option), choice);
+  }
+  assert.equal(shared.identifyMode('Something new'), '');
+});
+
+// Drive the actual worker and both actual content scripts in three isolated
+// JavaScript contexts. All pages, events and text here are synthetic.
+function harness() {
+  const id = 'fixture';
+  const session = {}, local = {}, tabs = [];
+  const storage = data => ({
+    get: async () => structuredClone(data), set: async patch => Object.assign(data, structuredClone(patch)),
+  });
+  const noop = () => {};
+  const send = (fn, msg, sender) => new Promise(resolve => {
+    if (!fn(structuredClone(msg), sender, resolve)) resolve(undefined);
+  });
+  let worker;
+  function reboot() {
+    const chrome = {
+      action: { setBadgeBackgroundColor: noop, setBadgeText: noop },
+      storage: { local: storage(local), session: storage(session) },
+      runtime: { id, onMessage: { addListener: fn => { worker = fn; } }, getURL: p => 'test://' + p },
+      tabs: {
+        onUpdated: { addListener: noop }, onRemoved: { addListener: noop },
+        query: async ({ url }) => tabs.filter(t => url === t.origin + '/*').map(t => t.tab),
+        sendMessage: async (n, msg, options) => {
+          const tab = tabs.find(t => t.tab.id === n);
+          assert.ok(!options.documentId || options.documentId === tab.documentId);
+          return send(tab.listener, msg, { id });
+        },
+      },
+    };
+    runInNewContext(code('worker.js'), { chrome, crypto });
+  }
+  reboot();
+  const baseTime = Date.now();
+  let clock = baseTime;
+  const advance = n => { clock += n; };
+  function page(file, origin, html) {
+    const { document: d, window } = parseHTML('<html><head></head><body>' + html + '</body></html>');
+    const entry = { id, origin, frameId: 0, tab: { id: tabs.length + 1 }, documentId: file };
+    tabs.push(entry);
+    const chrome = { runtime: { id, onMessage: { addListener: fn => { entry.listener = fn; } },
+      sendMessage: msg => send(worker, msg, entry) } };
+    function layout() {
+      [...d.querySelectorAll('*')].forEach((el, i) => {
+        el.getClientRects = () => [el.getBoundingClientRect()];
+        el.getBoundingClientRect = () => ({ x: 10 * i, y: 0, width: 10, height: 10 });
+        el.focus = () => { d.activeElement = el; };
+      });
+    }
+    layout();
+    d.elementFromPoint = x => [...d.querySelectorAll('*')][Math.floor(x / 10)];
+    d.execCommand = (type, _, value) => { assert.equal(type, 'insertText'); d.activeElement.textContent = value; };
+    runInNewContext(code('shared.js') + '\n' + code(file), {
+      document: d, chrome, location: { origin, href: origin + '/app', pathname: '/app' },
+      Date: { now: () => clock }, MutationObserver: window.MutationObserver,
+      getComputedStyle: () => ({ visibility: 'visible' }), addEventListener: noop,
+      setTimeout: (fn, ms) => setTimeout(fn, Math.min(4, ms)), clearTimeout,
+      DataTransfer: class { setData(name, value) { this[name] = value; } },
+      ClipboardEvent: class extends window.Event {
+        constructor(type, init) { super(type, init); this.clipboardData = init.clipboardData; }
+      },
+    });
+    return { d, layout };
+  }
+  const t = page('teams.js', 'https://teams.live.com',
+    '<h2 data-tid="chat-title">Demo (You)</h2><main data-tid="message-pane-list-viewport"></main>' +
+    '<div data-tid="ckeditor" role="textbox" contenteditable="true"></div><button data-tid="sendMessageCommands-send">Send</button>');
+  const g = page('gemini.js', 'https://gemini.google.com',
+    '<input-area-v2><rich-textarea><div role="textbox" contenteditable="true"></div></rich-textarea>' +
+    '<button aria-label="发送">Send</button><button data-test-id="bard-mode-menu-button">Mode</button></input-area-v2>');
+  t.d.title = 'Chat | Demo (You) | Microsoft Teams';
+  const list = t.d.querySelector('main');
+  Object.assign(list, { scrollHeight: 100, scrollTop: 0, clientHeight: 100 });
+  const composer = t.d.querySelector('[role=textbox]');
+  const answers = [], questions = [];
+  const controls = { echo: true, pause: false };
+  function add(value) {
+    advance(10);
+    const row = t.d.createElement('div');
+    row.setAttribute('data-tid', 'chat-pane-message');
+    row.setAttribute('data-mid', String(clock));
+    row.innerHTML = '<div id="content-' + clock + '"><p></p></div>';
+    row.querySelector('p').textContent = value;
+    list.append(row);
+    t.layout();
+    return row;
+  }
+  add('Gemini，old content');
+  composer.addEventListener('paste', event => { composer.textContent = event.clipboardData['text/plain']; });
+  t.d.querySelector('button').onclick = () => {
+    const value = composer.textContent;
+    answers.push(value);
+    composer.textContent = '';
+    if (controls.echo) add(value);
+  };
+  function complete() {
+    const a = g.d.createElement('model-response');
+    a.innerHTML = '<message-content>answer ' + questions.length + '</message-content><button aria-label="复制">Copy</button>';
+    g.d.body.append(a);
+    g.layout();
+  }
+  g.d.querySelector('[aria-label="发送"]').onclick = () => {
+    const editor = g.d.querySelector('[role=textbox]');
+    const q = g.d.createElement('user-query');
+    q.innerHTML = '<div class="query-text"></div>';
+    q.firstChild.textContent = editor.textContent;
+    questions.push(editor.textContent);
+    editor.textContent = '';
+    g.d.body.append(q);
+    if (!controls.pause) complete();
+  };
+  const popup = request => send(worker, request, { id, url: 'test://popup.html' });
+  return { t, g, composer, controls, reboot, session, local, questions, answers, advance, popup, add, complete };
+}
+async function until(fn) {
+  for (let i = 0; i < 160; i++) {
+    if (fn()) return;
+    await delay(5);
+  }
+  assert.fail('expected extension state was not reached');
+}
+
+test('two web turns, fresh service worker, no duplicate replies or persisted content', async () => {
+  const h = harness();
+  assert.equal((await h.popup({ ...start, follow: true })).stage, 'ready');
+  h.add('a personal note');
+  await delay(25);
+  assert.equal(h.questions.length, 0);
+  h.add('Gemini，example prompt');
+  await until(() => h.answers.length === 1 && h.session.relay.stage === 'ready');
+  h.reboot();
+  h.add('what next?');
+  await until(() => h.answers.length === 2 && h.session.relay.stage === 'ready');
+  assert.deepEqual(h.questions, ['example prompt', 'what next?']);
+  assert.deepEqual(h.answers, ['【Gemini 网页】answer 1', '【Gemini 网页】answer 2']);
+  assert.doesNotMatch(JSON.stringify([h.session, h.local]), /example prompt|what next|answer 1|personal note/);
+  h.advance(600001);
+  h.add('unrelated');
+  await delay(30);
+  assert.equal(h.questions.length, 2);
+  assert.equal((await h.popup({ type: 'stop' })).stage, 'off');
+  h.add('Gemini，after stop');
+  await delay(25);
+  assert.equal(h.questions.length, 2);
+});
+
+test('wrong chat, missing consent, existing conversation and drafts cannot arm', async () => {
+  const a = harness();
+  assert.equal((await a.popup({ ...start, consent: false })).stage, 'off');
+  a.t.d.querySelector('h2').textContent = 'someone else';
+  assert.equal((await a.popup(start)).code, 'teams');
+  const b = harness();
+  b.composer.textContent = 'draft';
+  assert.equal((await b.popup(start)).code, 'teams');
+  const c = harness();
+  c.complete();
+  assert.equal((await c.popup(start)).code, 'gemini');
+});
+
+test('a different chat, new message or user stopping during generation prevents posting', async () => {
+  for (const change of [
+    h => { h.t.d.querySelector('h2').textContent = 'Other person'; },
+    h => h.add('new question'),
+    h => h.popup({ type: 'stop' }),
+    h => { h.composer.textContent = 'private draft'; },
+  ]) {
+    const h = harness();
+    h.controls.pause = true;
+    await h.popup(start);
+    h.add('Gemini，question');
+    await until(() => h.questions.length > 0);
+    await change(h);
+    h.complete();
+    await until(() => ['error', 'off'].includes(h.session.relay.stage));
+    assert.deepEqual(h.answers, []);
+  }
+});
+
+test('upgrade options never get clicked and queries are not silently sent in a different mode', async () => {
+  const h = harness();
+  const btn = h.g.d.querySelector('[data-test-id]');
+  let clicks = 0;
+  btn.onclick = () => {
+    const offer = h.g.d.createElement('div');
+    offer.setAttribute('role', 'menuitemradio');
+    offer.setAttribute('data-test-id', 'bard-mode-option-upsell_MODE_CATEGORY_PRO');
+    offer.textContent = '更深入的分析';
+    offer.onclick = () => { clicks++; };
+    h.g.d.body.append(offer);
+    h.g.layout();
+  };
+  await h.popup(start);
+  h.add('Gemini 深入，question');
+  await until(() => h.session.relay.stage === 'error');
+  assert.equal(h.session.relay.code, 'upgrade');
+  assert.equal(clicks, 0);
+  assert.deepEqual(h.questions, []);
+});
+
+test('missing delivery echo stops after one click, without retry', async () => {
+  const h = harness();
+  h.controls.echo = false;
+  await h.popup(start);
+  h.add('Gemini，question');
+  await until(() => h.session.relay.stage === 'error');
+  assert.equal(h.session.relay.code, 'uncertain');
+  assert.equal(h.answers.length, 1);
+});
