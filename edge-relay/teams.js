@@ -10,7 +10,8 @@
   const body = row => row?.querySelector('[id="content-' + mid(row) + '"]');
   const nearEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   const onlyMe = title => !!title && /[(（]\s*(?:You|你|我自己)\s*[)）]$/i.test(text(title)) &&
-    document.title.includes(text(title)) && location.origin === 'https://teams.live.com';
+    document.title.includes(text(title)) && ['https://teams.cloud.microsoft', 'https://teams.microsoft.com',
+      'https://teams.live.com'].includes(location.origin);
   const extras = () => Relay.all('[data-tid="attachment-preview"],[data-tid="file-preview"],[data-tid="quote-reply"]').length > 0;
   function locate() {
     const title = one(titleSelector), list = one(listSelector), editor = one(editorSelector);
@@ -84,7 +85,8 @@
   async function reply(s, msg) {
     demand(same(s) && !s.job.sent && msg.mid === s.job.mid);
     s.job.sent = true;
-    const value = '【Gemini 网页】' + msg.answer;
+    const label = { deep: 'Neon', auto: '自动', fast: '日常', code: 'Carbon' }[msg.mode];
+    const value = '【Gemini 网页】' + (label ? (msg.fallback ? 'Neon 不可用，已选' : '') + label + ' · ' : '') + msg.answer;
     await write(s.editor, value, () => same(s), true);
     demand(same(s) && text(s.editor) === value);
     press(one(sendSelector));

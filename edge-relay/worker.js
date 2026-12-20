@@ -1,7 +1,8 @@
 // No permanent process is required. Persist only routing state for this
 // browser session. Each event finishes quickly, including long model calls.
-const hosts = { teams: 'https://teams.live.com', gemini: 'https://gemini.google.com' };
-const configModes = ['page', 'auto', 'fast', 'deep', 'code'];
+const hosts = { school: ['https://teams.cloud.microsoft', 'https://teams.microsoft.com'],
+  personal: ['https://teams.live.com'], gemini: ['https://gemini.google.com'] };
+const configModes = ['neon-first', 'page', 'auto', 'fast', 'deep', 'code'];
 const get = async () => (await chrome.storage.session.get('relay')).relay || { stage: 'off' };
 async function put(state) {
   await chrome.storage.session.set({ relay: state });
@@ -14,22 +15,31 @@ async function stop(s, code = '') {
   await put({ stage: code ? 'error' : 'off', code });
   if (s.id) await Promise.allSettled([s.teams, s.gemini].map(p => tell(p, { type: 'stop', id: s.id })));
 }
-async function peer(name) {
-  const tabs = await chrome.tabs.query({ url: hosts[name] + '/*' });
-  if (tabs.length !== 1 || tabs[0].discarded || tabs[0].incognito) throw Error(name);
-  const tab = tabs[0].id;
-  // Binding keys are per-document and cannot be reused by a reloaded tab.
-  const info = await chrome.tabs.sendMessage(tab, { type: 'probe' }, { frameId: 0 });
-  if (!info?.ok || !info.doc) throw Error(name);
-  return { tab, doc: info.doc };
+async function candidates(site) {
+  const tabs = (await Promise.all(hosts[site].map(origin => chrome.tabs.query({ url: origin + '/*' })))).flat();
+  const eligible = tabs.filter(tab => !tab.discarded && !tab.incognito);
+  const found = await Promise.all(eligible.map(async tab => {
+    try {
+      const info = await chrome.tabs.sendMessage(tab.id, { type: 'probe' }, { frameId: 0 });
+      if (info?.ok && info.doc) return { tab: tab.id, doc: info.doc, label: info.label };
+    } catch { /* tab reloading or has no content script yet */ }
+  }));
+  return found.filter(Boolean);
+}
+async function peer(site, selection) {
+  const found = await candidates(site);
+  const matches = selection ? found.filter(p => p.doc === selection) : found;
+  if (matches.length !== 1) throw Error(site === 'gemini' ? 'gemini' : 'teams');
+  return { tab: matches[0].tab, doc: matches[0].doc };
 }
 async function start(s, req) {
   await stop(s);
   if (!configModes.includes(req.mode) || req.consent !== true) return { stage: 'off' };
   try {
-    const teams = await peer('teams');
-    const gemini = await peer('gemini');
-    const prefs = { mode: req.mode, follow: req.follow === true };
+    const site = req.site === 'personal' ? 'personal' : 'school';
+    const teams = await peer(site);
+    const gemini = await peer('gemini', req.geminiDoc);
+    const prefs = { site, mode: req.mode, follow: req.follow === true };
     const next = { id: crypto.randomUUID(), teams, gemini, ...prefs, stage: 'ready', used: [] };
     await put(next);
     await chrome.storage.local.set({ prefs });
@@ -51,6 +61,7 @@ async function handle(msg, sender) {
   if (sender.id !== chrome.runtime.id) return { ok: false };
   const s = await get();
   const popup = sender.url === chrome.runtime.getURL('popup.html');
+  if (popup && msg.type === 'candidates') return candidates('gemini');
   if (popup && msg.type === 'start') return start(s, msg);
   if (popup && msg.type === 'stop') { await stop(s); return { stage: 'off' }; }
   if (popup && msg.type === 'status') {
@@ -73,7 +84,8 @@ async function handle(msg, sender) {
       if (used.length >= 6) throw Error('rate');
       await put({ ...s, stage: 'waiting', last: msg.mid, since: now, used: [...used, now] });
       const result = await tell(s.gemini, {
-        type: 'ask', id: s.id, mid: msg.mid, prompt: msg.prompt, mode: msg.mode || s.mode,
+        type: 'ask', id: s.id, mid: msg.mid, prompt: msg.prompt,
+        mode: s.mode === 'neon-first' ? s.mode : msg.mode || s.mode,
       });
       if (!result?.ok) throw Error();
       return { ok: true };
@@ -83,8 +95,10 @@ async function handle(msg, sender) {
     }
     if (msg.type === 'answer' && from(s.gemini, sender) && s.stage === 'waiting' && msg.mid === s.last) {
       if (!msg.answer || [...msg.answer].length > 3400) throw Error('size');
-      await put({ ...s, stage: 'posting' });
-      const result = await tell(s.teams, { type: 'answer', id: s.id, mid: s.last, answer: msg.answer });
+      const mode = ['deep', 'auto', 'fast', 'code'].includes(msg.mode) ? msg.mode : '';
+      await put({ ...s, stage: 'posting', lastMode: mode });
+      const result = await tell(s.teams, { type: 'answer', id: s.id, mid: s.last, answer: msg.answer,
+        mode, fallback: s.mode === 'neon-first' && mode !== 'deep' });
       if (!result?.ok) throw Error();
       return { ok: true };
     }
@@ -109,7 +123,7 @@ const queue = task => {
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (msg.type === 'identify') {
     if (sender.id === chrome.runtime.id && sender.tab && sender.frameId === 0 &&
-        Object.values(hosts).includes(sender.origin)) respond({ doc: sender.documentId });
+        Object.values(hosts).flat().includes(sender.origin)) respond({ doc: sender.documentId });
     return false;
   }
   queue(() => handle(msg, sender)).then(respond, () => respond({ ok: false, stage: 'error', code: 'session' }));

@@ -7,13 +7,14 @@ import { runInNewContext } from 'node:vm';
 
 const code = file => readFileSync(new URL('../edge-relay/' + file, import.meta.url), 'utf8');
 const shared = runInNewContext(code('shared.js') + '\nRelay');
-const start = { type: 'start', mode: 'page', follow: false, consent: true };
+const start = { type: 'start', site: 'personal', mode: 'page', follow: false, consent: true };
 
-test('extension is restricted to the two web origins and packaged scripts', () => {
+test('extension is restricted to Teams and Gemini web origins and packaged scripts', () => {
   const m = JSON.parse(code('manifest.json'));
   assert.equal(m.manifest_version, 3);
   assert.deepEqual(m.permissions, ['storage']);
-  assert.deepEqual(m.host_permissions, ['https://teams.live.com/*', 'https://gemini.google.com/*']);
+  assert.deepEqual(m.host_permissions, ['https://teams.cloud.microsoft/*', 'https://teams.microsoft.com/*',
+    'https://teams.live.com/*', 'https://gemini.google.com/*']);
   assert.deepEqual(m.content_scripts.flatMap(c => c.matches), m.host_permissions);
   for (const f of ['worker.js', 'shared.js', 'gemini.js', 'teams.js', 'popup.js']) {
     assert.doesNotMatch(code(f), /fetch\(|XMLHttpRequest|document\.cookie|navigator\.clipboard|localStorage/);
@@ -41,7 +42,7 @@ test('prefix, follow-up, opt-out, other providers and answer loop prevention', (
 
 // Drive the actual worker and both actual content scripts in three isolated
 // JavaScript contexts. All pages, events and text here are synthetic.
-function harness() {
+function harness(origin = 'https://teams.live.com') {
   const id = 'fixture';
   const session = {}, local = {}, tabs = [];
   const storage = data => ({
@@ -101,7 +102,7 @@ function harness() {
     });
     return { d, layout };
   }
-  const t = page('teams.js', 'https://teams.live.com',
+  const t = page('teams.js', origin,
     '<h2 data-tid="chat-title">Demo (You)</h2><main data-tid="message-pane-list-viewport"></main>' +
     '<div data-tid="ckeditor" role="textbox" contenteditable="true"></div><button data-tid="sendMessageCommands-send">Send</button>');
   const g = page('gemini.js', 'https://gemini.google.com',
@@ -150,7 +151,7 @@ function harness() {
     if (!controls.pause) complete();
   };
   const popup = request => send(worker, request, { id, url: 'test://popup.html' });
-  return { t, g, composer, controls, reboot, session, local, questions, answers, advance, popup, add, complete };
+  return { t, g, composer, controls, reboot, session, local, questions, answers, advance, popup, add, complete, tabs };
 }
 async function until(fn) {
   for (let i = 0; i < 160; i++) {
@@ -245,4 +246,77 @@ test('missing delivery echo stops after one click, without retry', async () => {
   await until(() => h.session.relay.stage === 'error');
   assert.equal(h.session.relay.code, 'uncertain');
   assert.equal(h.answers.length, 1);
+});
+
+function modeMenu(h, status = 'ready') {
+  const button = h.g.d.querySelector('[data-test-id]');
+  button.setAttribute('aria-label', '打开模式选择器，当前模式为“自动”');
+  const clicks = [];
+  const close = () => {
+    for (const option of h.g.d.querySelectorAll('[role="menuitemradio"]')) option.remove();
+    button.setAttribute('aria-expanded', 'false');
+    h.g.layout();
+  };
+  button.onclick = () => {
+    if (button.getAttribute('aria-expanded') === 'true') return close();
+    button.setAttribute('aria-expanded', 'true');
+    for (const label of ['自动', status === 'unknown' ? 'Unknown' : 'Neon']) {
+      const el = h.g.d.createElement('gem-menu-item');
+      el.setAttribute('role', 'menuitemradio');
+      el.setAttribute('data-test-id', 'bard-mode-option-' + (label === 'Neon' && status === 'upsell' ? 'upsell' : 'ok'));
+      el.setAttribute('aria-checked', String(label === '自动'));
+      el.setAttribute('aria-disabled', String(label === 'Neon' && status === 'disabled'));
+      const span = h.g.d.createElement('span');
+      span.textContent = label;
+      span.onclick = () => {
+        clicks.push(label);
+        button.setAttribute('aria-label', '打开模式选择器，当前模式为“' + label + ' 高”');
+        close();
+      };
+      el.append(span);
+      h.g.d.body.append(el);
+    }
+    h.g.layout();
+  };
+  return clicks;
+}
+test('school routes are isolated, accept both Teams hosts and never use an unselected document', async () => {
+  for (const origin of ['https://teams.cloud.microsoft', 'https://teams.microsoft.com']) {
+    const h = harness(origin);
+    assert.equal((await h.popup(start)).code, 'teams');
+    const school = { ...start, site: 'school', mode: 'neon-first' };
+    const [g] = await h.popup({ type: 'candidates' });
+    assert.ok(g.doc);
+    assert.equal((await h.popup({ ...school, geminiDoc: 'stale' })).code, 'gemini');
+    const clicks = modeMenu(h);
+    assert.equal((await h.popup({ ...school, geminiDoc: g.doc })).stage, 'ready');
+    h.add('Gemini 日常，first');
+    await until(() => h.answers.length === 1 && h.session.relay.stage === 'ready');
+    h.add('Gemini，second');
+    await until(() => h.answers.length === 2 && h.session.relay.stage === 'ready');
+    assert.deepEqual(clicks, ['Neon']);
+    assert.equal(h.session.relay.lastMode, 'deep');
+    assert.match(h.answers[0], /Neon/);
+  }
+});
+test('Neon first falls back only on an explicitly locked option, and checks again next turn', async () => {
+  for (const status of ['disabled', 'upsell', 'unknown']) {
+    const h = harness();
+    const clicks = modeMenu(h, status);
+    await h.popup({ ...start, mode: 'neon-first' });
+    h.add('Gemini，question');
+    await until(() => h.session.relay.stage === 'error' || h.answers.length && h.session.relay.stage === 'ready');
+    assert.deepEqual(clicks, []);
+    if (status === 'unknown') {
+      assert.equal(h.session.relay.code, 'mode');
+      assert.equal(h.questions.length, 0);
+    } else {
+      assert.match(h.answers[0], /Neon 不可用，已选自动/);
+      const recovered = modeMenu(h);
+      h.add('Gemini，try again');
+      await until(() => h.answers.length === 2);
+      assert.deepEqual(recovered, ['Neon']);
+      assert.equal(h.questions.length, 2);
+    }
+  }
 });

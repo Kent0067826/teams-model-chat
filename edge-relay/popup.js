@@ -1,9 +1,9 @@
 const byId = name => document.getElementById(name);
 const stages = { off: '未启用', ready: '已就绪', waiting: '等待 Gemini', posting: '正在回发', error: '已暂停' };
 const reasons = {
-  teams: '仅保留一个个人 Teams 网页，打开标有「你」的自聊，滚到底部并清空草稿。',
-  gemini: '仅保留一个已登录的 Gemini 网页，打开空白新对话。不要使用有聊天历史的页面。',
-  bind: '未能绑定。请刷新两页，打开个人自聊和一个空白 Gemini 对话，再试一次。',
+  teams: '所选类型需要恰好一个标有「你」的 Teams 本人自聊。请滚到底部，清空草稿。',
+  gemini: '请在正确账号打开空白的 Gemini 对话，再重新打开此面板选择。',
+  bind: '未能绑定。请刷新两页，打开本人自聊和空白 Gemini 对话，再试一次。',
   button: '按钮无法确认。检查网页遮挡、窗口大小及未发送草稿。',
   draft: '检测到已有草稿或附件。请先检查两边输入框。',
   changed: '页面、最新问题或对话发生变化。请检查草稿并重新绑定。',
@@ -24,11 +24,11 @@ function render(s) {
   byId('detail').className = s?.stage === 'error' ? 'error' : '';
   byId('detail').textContent = reasons[s?.code] || (running ?
     '请保留两个专用标签页。切换聊天、编辑草稿或登录失效可能使转发暂停。' :
-    '各保留一个标签页。打开个人 Teams 自聊和空白 Gemini 对话。首次安装后请先刷新两页。');
+    '打开本人自聊和空白 Gemini 对话。首次安装后请刷新两页。账号编号对应 Gemini 网址中的 /u/数字/。');
   byId('controls').disabled = running;
   byId('toggle').textContent = running ? '停止转发' : '启动';
   byId('toggle').className = running ? 'stop' : '';
-  byId('toggle').disabled = !running && !byId('consent').checked;
+  byId('toggle').disabled = !running && !(byId('consent').checked && byId('target').value);
 }
 async function request(data) {
   byId('toggle').disabled = true;
@@ -37,15 +37,32 @@ async function request(data) {
 }
 async function init() {
   const { prefs } = await chrome.storage.local.get('prefs');
-  byId('mode').value = prefs?.mode || 'page';
+  byId('mode').value = prefs?.site ? prefs.mode : 'neon-first';
+  byId('site').value = prefs?.site || 'school';
+  byId('site').onchange = () => {
+    byId('teamsLink').href = byId('site').value === 'school' ? 'https://teams.cloud.microsoft/' : 'https://teams.live.com/';
+  };
+  byId('site').onchange();
   byId('follow').checked = !!prefs?.follow;
-  byId('consent').onchange = () => { byId('toggle').disabled = !byId('consent').checked; };
+  const options = await chrome.runtime.sendMessage({ type: 'candidates' });
+  const { relay } = await chrome.storage.session.get('relay');
+  const target = byId('target');
+  if (relay?.id) target.add(new Option('已绑定 · 标签页 ' + relay.gemini.tab, relay.gemini.doc));
+  else {
+    if (options.length !== 1) target.add(new Option(options.length ? '请选择一个空白对话' : '未找到空白对话', ''));
+    for (const p of options) target.add(new Option(p.label + ' · 标签页 ' + p.tab, p.doc));
+  }
+  byId('consent').onchange = target.onchange = () => {
+    byId('toggle').disabled = !byId('consent').checked || !target.value;
+  };
   byId('toggle').onclick = async () => {
     const data = running ? { type: 'stop' } : {
-      type: 'start', mode: byId('mode').value, follow: byId('follow').checked, consent: byId('consent').checked,
+      type: 'start', mode: byId('mode').value, site: byId('site').value, geminiDoc: target.value,
+      follow: byId('follow').checked, consent: byId('consent').checked,
     };
     byId('consent').checked = false;
     await request(data);
+    if (data.type === 'stop') location.reload();
   };
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && changes.relay?.newValue) render(changes.relay.newValue);

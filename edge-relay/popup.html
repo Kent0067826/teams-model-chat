@@ -8,16 +8,24 @@
 <body>
 <header><strong>自聊助手</strong><span id="state" role="status">检查中</span></header>
 <main>
-<p id="detail">仅用于个人 Teams 自聊和专用 Gemini 网页。</p>
-<div class="links"><a href="https://teams.live.com/" target="_blank" rel="noopener">打开个人 Teams ↗</a>
+<p id="detail">仅用于本人 Teams 自聊和指定的 Gemini 网页。</p>
+<div class="links"><a id="teamsLink" href="https://teams.cloud.microsoft/" target="_blank" rel="noopener">打开 Teams ↗</a>
 <a href="https://gemini.google.com/app" target="_blank" rel="noopener">打开 Gemini ↗</a></div>
 <fieldset id="controls">
+<label for="site">本人自聊</label>
+<select id="site">
+<option value="school">学校或工作账号</option>
+<option value="personal">个人账号</option>
+</select>
+<label for="target">绑定空白 Gemini 对话</label>
+<select id="target"></select>
 <label for="mode">Gemini 默认模式</label>
 <select id="mode">
+<option value="neon-first">优先 Neon，受限时才改用自动或日常</option>
 <option value="page">沿用网页当前模式</option>
 <option value="auto">自动</option>
 <option value="fast">日常帮助</option>
-<option value="deep">更深入的分析</option>
+<option value="deep">只用 Neon（更深入的分析）</option>
 <option value="code">代码和复杂工作</option>
 </select>
 <label class="option"><input type="checkbox" id="follow">回复后 10 分钟内，将普通自聊文字也作为追问发送。</label>
@@ -26,7 +34,7 @@
 <section>
 <strong>在「你」的聊天中试试</strong>
 <div>Gemini，怎么理解光年？</div>
-<div>Gemini 深入，举一个例子。</div>
+<div>Gemini，举一个例子。</div>
 <small>「结束问答」取消本轮连续追问。付费档位不会自动升级。</small>
 </section>
 <button id="toggle" disabled>启动</button>

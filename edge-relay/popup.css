@@ -1,5 +1,5 @@
 * { box-sizing: border-box }
-body { width: 348px; margin: 0; color: #123539; background: #fbfcfc; font: 14px/1.55 system-ui,"Microsoft YaHei",sans-serif }
+body { width: 378px; margin: 0 auto; color: #123539; background: #fbfcfc; font: 14px/1.45 system-ui,"Microsoft YaHei",sans-serif }
 header { display:flex; justify-content:space-between; align-items:center; padding: 15px 19px; background:#113d41; color:white; font-size:18px }
 header span { background:#ffffff21; border-radius:14px; font-size:12px; padding:3px 10px }
 main { padding: 16px 19px 18px }

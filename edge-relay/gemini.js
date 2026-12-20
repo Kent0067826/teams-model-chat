@@ -9,7 +9,23 @@
     'input-area-v2 button[aria-label="Send"],input-area-v2 button[aria-label="Send message"]';
   const copying = 'button[aria-label="复制"],button[aria-label="Copy"],button[aria-label="Copy response"],button[aria-label="复制回答"]';
   const generating = 'button[aria-label="停止回答"],button[aria-label="停止生成"],button[aria-label="Stop response"],button[aria-label="Stop generating"]';
-  const normal = s => current === s && isApp() && !blocked();
+  const account = () => location.pathname.match(/^\/u\/(\d+)\//)?.[1] || '默认';
+  const normal = s => current === s && isApp() && s.account === account() && !blocked();
+  const modeButton = () => one('button[data-test-id="bard-mode-menu-button"]');
+  function selectedMode() {
+    const button = modeButton();
+    const label = button?.getAttribute('aria-label') || '';
+    if (/\bNeon\b|更深入的分析/i.test(label)) return 'deep';
+    if (/\bAuto(?:matic)?\b|自动/i.test(label)) return 'auto';
+    if (/\b(?:Helium|Fast)\b|氦|日常帮助/i.test(label)) return 'fast';
+    if (/\bCarbon\b|代码和复杂工作/i.test(label)) return 'code';
+    return identifyMode(text(button));
+  }
+  function pageLabel() {
+    const mode = { deep: 'Neon', auto: '自动', fast: '日常', code: 'Carbon' }[selectedMode()] || '网页模式';
+    const temp = one('button[aria-label="关闭临时对话"],button[aria-label="Turn off temporary chat"]');
+    return '账号 ' + account() + ' · ' + mode + (temp ? ' · 临时对话' : '');
+  }
   const fresh = () => isApp() && empty(editor()) && !blocked() && !questions().length && !answers().length;
   let current;
   function same(s) {
@@ -22,17 +38,31 @@
     fail(s.id, error);
   }
   async function choose(s, mode) {
-    if (mode === 'page') return;
-    const button = one('button[data-test-id="bard-mode-menu-button"]');
+    if (mode === 'page') return selectedMode();
+    const prefer = mode === 'neon-first';
+    if (prefer) mode = 'deep';
+    const button = modeButton();
     demand(same(s) && button && button.getAttribute('aria-expanded') !== 'true', 'mode');
+    if (selectedMode() === mode && !button.disabled && button.getAttribute('aria-disabled') !== 'true') return mode;
     press(button);
     await wait(500);
     demand(same(s));
     const available = all('[role="menuitemradio"][data-test-id^="bard-mode-option-"]');
-    const choices = available.filter(el => identifyMode(text(el)) === mode);
+    const options = type => available.filter(el => identifyMode(text(el)) === type);
+    const locked = el => el.disabled || el.getAttribute('aria-disabled') === 'true' ||
+      /upsell|upgrade|locked|unavailable/i.test(el.getAttribute('data-test-id'));
+    // Only a known and explicitly unavailable Neon option permits a fallback.
+    // A changed menu, quota notice after submission or timeout never causes a replay.
+    if (prefer && options('deep').length === 1 && locked(options('deep')[0])) {
+      mode = ['auto', 'fast'].find(m => options(m).length === 1 && !locked(options(m)[0]));
+      if (!mode) {
+        if (button.getAttribute('aria-expanded') === 'true') press(button);
+        throw Error('upgrade');
+      }
+    }
+    const choices = options(mode);
     const choice = choices[0];
-    if (choices.length !== 1 || choice.getAttribute('aria-disabled') === 'true' ||
-        /upsell|upgrade|locked/i.test(choice.getAttribute('data-test-id'))) {
+    if (choices.length !== 1 || locked(choice)) {
       if (button.getAttribute('aria-expanded') === 'true') press(button);
       throw Error(choices.length === 1 ? 'upgrade' : 'mode');
     }
@@ -46,12 +76,11 @@
       press(target);
       await wait(500);
       demand(same(s));
-      const after = one('button[data-test-id="bard-mode-menu-button"]');
-      demand(after && labels.some(part =>
-        (after.getAttribute('aria-label') || '').toLowerCase().includes(part.toLowerCase())), 'mode');
     }
     await wait(300);
-    demand(!all('[role="menuitemradio"][data-test-id^="bard-mode-option-"]').length, 'mode');
+    demand(same(s) && selectedMode() === mode &&
+      !all('[role="menuitemradio"][data-test-id^="bard-mode-option-"]').length, 'mode');
+    return mode;
   }
   async function guard(s, mid) {
     const state = await chrome.runtime.sendMessage({ type: 'guard', id: s.id, mid });
@@ -60,12 +89,13 @@
   async function ask(s, msg) {
     demand(!s.busy && same(s) && empty(editor()), 'busy');
     s.busy = true;
-    await choose(s, msg.mode);
+    const mode = await choose(s, msg.mode);
     await guard(s, msg.mid);
     const input = editor();
     await write(input, msg.prompt, () => same(s) && editor() === input, false);
     await guard(s, msg.mid);
     demand(editor() === input && text(input) === msg.prompt && same(s));
+    demand(selectedMode() === mode, 'mode');
     press(one(sendSelector));
     const deadline = Date.now() + 180000;
     let prior = '';
@@ -93,7 +123,7 @@
       s.href = location.href;
       s.last = last;
       s.busy = false;
-      const sent = await chrome.runtime.sendMessage({ type: 'answer', id: s.id, mid: msg.mid, answer: result });
+      const sent = await chrome.runtime.sendMessage({ type: 'answer', id: s.id, mid: msg.mid, answer: result, mode });
       demand(sent?.ok, 'session');
       return;
     }
@@ -103,12 +133,13 @@
     if (sender.id !== chrome.runtime.id) return;
     if (msg.type === 'probe') {
       if (!fresh()) { respond({ ok: false }); return; }
-      chrome.runtime.sendMessage({ type: 'identify' }).then(info => respond({ ok: !!info?.doc, doc: info?.doc }));
+      chrome.runtime.sendMessage({ type: 'identify' }).then(info =>
+        respond({ ok: !!info?.doc, doc: info?.doc, label: pageLabel() }));
       return true;
     }
     if (msg.type === 'arm') {
       if (!fresh()) { respond({ ok: false }); return; }
-      current = { id: msg.id, href: location.href, turns: 0, busy: false };
+      current = { id: msg.id, account: account(), href: location.href, turns: 0, busy: false };
       respond({ ok: true });
       return;
     }

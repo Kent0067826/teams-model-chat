@@ -39,12 +39,12 @@ const Relay = (() => {
     const message = clean(value);
     if (!message || message.startsWith('【Gemini 网页】')) return null;
     if (message === '结束问答') return { stop: true };
-    const match = /^gemini(?:\s*(自动|日常|深入|代码))?[\s，,:：]+([\s\S]+)$/i.exec(message);
+    const match = /^gemini(?:\s*(自动|日常|深入|代码|neon))?[\s，,:：]+([\s\S]+)$/i.exec(message);
     if (!match && (!open || /^(?:claude|gemini|\/|【)/i.test(message))) return null;
     const prompt = (match ? match[2] : message).trim();
     if (!prompt) return null;
     const modes = { 自动: 'auto', 日常: 'fast', 深入: 'deep', 代码: 'code' };
-    return { prompt, mode: modes[match?.[1]] || '' };
+    return { prompt, mode: /^neon$/i.test(match?.[1]) ? 'deep' : modes[match?.[1]] || '' };
   }
   function identifyMode(label) {
     const title = clean(label).split('\n')[0];
