@@ -284,6 +284,27 @@ test('no partial sends after unreadable, rejected, excessive or missing images',
   }
 });
 
+test('standalone images only work after an explicit session opt-in and the receipt omits content', async () => {
+  const h = harness('https://teams.cloud.microsoft');
+  const config = { ...start, site: 'school', mode: 'neon-first' };
+  modeMenu(h);
+  await h.popup(config);
+  photo(h, '');
+  await delay(40);
+  assert.equal(h.questions.length, 0);
+  await h.popup({ ...config, photosOnly: true });
+  photo(h, '');
+  await until(() => h.answers.length === 1 && h.session.relay.stage === 'ready');
+  const receipt = await h.popup({ type: 'status' });
+  assert.equal(receipt.lastImages, 1);
+  assert.equal(receipt.lastParts, 1);
+  assert.equal(receipt.lastMode, 'deep');
+  assert.equal(h.local.prefs.photosOnly, undefined);
+  assert.doesNotMatch(JSON.stringify(receipt), /识别|iVBOR|answer/);
+  await h.popup({ type: 'stop' });
+  assert.equal(h.session.relay.photosOnly, undefined);
+});
+
 test('a different chat, new message or user stopping during generation prevents posting', async () => {
   for (const change of [
     h => { h.t.d.querySelector('h2').textContent = 'Other person'; },

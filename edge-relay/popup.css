@@ -5,7 +5,8 @@ header span { background:#ffffff21; border-radius:14px; font-size:12px; padding:
 main { padding: 16px 19px 18px }
 p { margin:0 0 10px }
 p.error { color:#9f361d }
-.links { display:flex; justify-content:space-between; margin-bottom:14px }
+.links { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px }
+#refresh { margin:0; width:auto; background:transparent; color:#00695e; font-weight:600; padding:0 }
 a { color:#006e65; font-weight:600; text-underline-offset:3px }
 fieldset { border:0; margin:0; padding:0 }
 select, button { width:100%; border-radius:8px; font:inherit; padding:8px 10px }
@@ -19,3 +20,9 @@ button { margin-top:15px; border:none; color:white; background:#00695e; font-wei
 button:disabled { background:#637a78; cursor:default }
 button.stop { background:#9b3d26 }
 button:not(:disabled):hover { filter:brightness(1.12) }
+@media (min-width: 600px) {
+  body { width: 450px; margin-top: 5vh; background:#fff; border:1px solid #d3e2e1; border-radius:14px; overflow:hidden auto }
+  html { background:#f0f5f5 }
+  header { border-radius:13px 13px 0 0 }
+  main { padding:22px }
+}

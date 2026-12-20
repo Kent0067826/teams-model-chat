@@ -28,6 +28,10 @@ function render(s) {
     '请保留两个专用标签页。切换聊天、编辑草稿或登录失效可能使转发暂停。' :
     '打开本人自聊和空白 Gemini 对话。首次安装后请刷新两页。账号编号对应 Gemini 网址中的 /u/数字/。');
   byId('controls').disabled = running;
+  const label = { deep: 'Neon', fast: '日常', auto: '自动', code: 'Carbon' }[s?.lastMode] || '网页模式';
+  byId('receipt').textContent = s?.stage === 'ready' && s.lastParts ?
+    '上轮已回发 · ' + label + ' · ' + s.lastImages + ' 张图片 · ' + s.lastParts + ' 条回复' :
+    s?.stage === 'waiting' ? '正在处理 · ' + s.lastImages + ' 张图片' : '在「你」的自聊中发送';
   byId('toggle').textContent = running ? '停止转发' : '启动';
   byId('toggle').className = running ? 'stop' : '';
   byId('toggle').disabled = !running && !(byId('consent').checked && byId('target').value);
@@ -38,6 +42,7 @@ async function request(data) {
   catch { render({ stage: 'error', code: 'session' }); }
 }
 async function init() {
+  byId('refresh').onclick = () => location.reload();
   const { prefs } = await chrome.storage.local.get('prefs');
   byId('mode').value = prefs?.site ? prefs.mode : 'neon-first';
   byId('site').value = prefs?.site || 'school';
@@ -48,6 +53,7 @@ async function init() {
   byId('follow').checked = !!prefs?.follow;
   const options = await chrome.runtime.sendMessage({ type: 'candidates' });
   const { relay } = await chrome.storage.session.get('relay');
+  byId('photosOnly').checked = relay?.photosOnly === true;
   const target = byId('target');
   if (relay?.id) target.add(new Option('已绑定 · 标签页 ' + relay.gemini.tab, relay.gemini.doc));
   else {
@@ -60,7 +66,7 @@ async function init() {
   byId('toggle').onclick = async () => {
     const data = running ? { type: 'stop' } : {
       type: 'start', mode: byId('mode').value, site: byId('site').value, geminiDoc: target.value,
-      follow: byId('follow').checked, consent: byId('consent').checked,
+      photosOnly: byId('photosOnly').checked, follow: byId('follow').checked, consent: byId('consent').checked,
     };
     byId('consent').checked = false;
     await request(data);

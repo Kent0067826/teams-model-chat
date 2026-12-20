@@ -40,11 +40,13 @@ async function start(s, req) {
     const teams = await peer(site);
     const gemini = await peer('gemini', req.geminiDoc);
     const prefs = { site, mode: req.mode, follow: req.follow === true };
-    const next = { id: crypto.randomUUID(), teams, gemini, ...prefs, stage: 'ready', used: [] };
+    // Uploading every new photo without a prefix needs a fresh choice on each start.
+    const next = { id: crypto.randomUUID(), teams, gemini, ...prefs, photosOnly: req.photosOnly === true,
+      stage: 'ready', used: [] };
     await put(next);
     await chrome.storage.local.set({ prefs });
     for (const p of [gemini, teams]) {
-      const ack = await tell(p, { type: 'arm', id: next.id, follow: next.follow });
+      const ack = await tell(p, { type: 'arm', id: next.id, follow: next.follow, photosOnly: next.photosOnly });
       if (!ack?.ok) throw Error('bind');
     }
     return { stage: 'ready' };
@@ -71,7 +73,7 @@ async function handle(msg, sender) {
         if (status.some(r => !r?.ok) || (s.since && Date.now() - s.since > 480000)) throw Error();
       } catch { await stop(s, 'session'); return { stage: 'error', code: 'session' }; }
     }
-    return { stage: s.stage, code: s.code };
+    return { stage: s.stage, code: s.code, lastMode: s.lastMode, lastImages: s.lastImages, lastParts: s.lastParts };
   }
   if (!s.id || msg.id !== s.id || (!from(s.teams, sender) && !from(s.gemini, sender))) return { ok: false };
   if (msg.type === 'fail') { await stop(s, msg.code || 'session'); return { ok: false }; }
@@ -86,7 +88,7 @@ async function handle(msg, sender) {
       const now = Date.now();
       const used = s.used.filter(t => now - t < 60000);
       if (used.length >= 6) throw Error('rate');
-      await put({ ...s, stage: 'waiting', last: msg.mid, since: now, used: [...used, now] });
+      await put({ ...s, stage: 'waiting', last: msg.mid, since: now, lastImages: files.length, used: [...used, now] });
       const result = await tell(s.gemini, {
         type: 'ask', id: s.id, mid: msg.mid, prompt: msg.prompt, files,
         mode: s.mode === 'neon-first' ? s.mode : msg.mode || s.mode,
@@ -102,7 +104,7 @@ async function handle(msg, sender) {
           msg.parts.some(p => typeof p?.plain !== 'string' || p.plain.length > 98304 ||
             typeof p.html !== 'string' || p.html.length > 49152)) throw Error('size');
       const mode = ['deep', 'auto', 'fast', 'code'].includes(msg.mode) ? msg.mode : '';
-      await put({ ...s, stage: 'posting', lastMode: mode });
+      await put({ ...s, stage: 'posting', lastMode: mode, lastParts: msg.parts.length });
       const result = await tell(s.teams, { type: 'answer', id: s.id, mid: s.last, parts: msg.parts,
         mode, fallback: s.mode === 'neon-first' && mode !== 'deep' });
       if (!result?.ok) throw Error();
@@ -142,4 +144,7 @@ const disconnect = tab => queue(async () => {
 chrome.tabs.onRemoved.addListener(disconnect);
 chrome.tabs.onUpdated.addListener((id, change) => {
   if (change.discarded) disconnect(id);
+});
+chrome.runtime.onInstalled?.addListener(event => {
+  if (event.reason === 'install') chrome.runtime.openOptionsPage();
 });

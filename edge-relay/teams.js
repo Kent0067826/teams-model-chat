@@ -38,7 +38,7 @@
     clear();
     fail(s.id, error);
   }
-  function read(row) {
+  function read(row, photosOnly) {
     const node = body(row);
     const wrapper = row.closest('[data-testid="message-wrapper"]') || row;
     if (!node || !node.getClientRects().length || wrapper.querySelector(
@@ -50,7 +50,7 @@
     const explicit = /^gemini(?:[\s，,:：]|$)/i.test(value);
     // Images must be inside this exact new message. No avatars, files, quotes,
     // link previews, ambient notes or images from surrounding messages.
-    if (images.length && !explicit) return;
+    if (images.length && !explicit && !(photosOnly && !value)) return;
     if (!images.length && wrapper.querySelector('[data-tid*="attachment"]')) {
       demand(!explicit, 'image');
       return;
@@ -92,7 +92,7 @@
       return mid(latest) === j.echo.key && RelayFormat.matches(body(latest), j.echo.plain);
     }
     if (last(s.list) !== j.row || mid(j.row) !== j.mid) return false;
-    const now = read(j.row);
+    const now = read(j.row, s.photosOnly);
     return now?.value === j.value && now.images.length === j.images.length &&
       now.images.every((img, i) => img === j.images[i] && source(img) === j.sources[i]);
   }
@@ -105,12 +105,13 @@
     if (!row || !/^\d{13}$/.test(key) || Number(key) <= s.high) return;
     const now = Date.now();
     if (Number(key) <= s.since || now - Number(key) > 90000 || Number(key) - now > 20000) return;
-    const message = read(row);
-    if (!message?.value) return;
+    const message = read(row, s.photosOnly);
+    if (!message || (!message.value && !message.images.length)) return;
     const { value, images } = message;
     s.high = Number(key);
-    const req = images.length && /^gemini[\s，,:：]*$/i.test(value)
-      ? { prompt: '请识别并解释所附图片的内容。', mode: '' } : parse(value, s.follow && now < s.until && !images.length);
+    const req = images.length && (!value || /^gemini[\s，,:：]*$/i.test(value))
+      ? { prompt: '请识别并解释所附图片的内容。如果图片中有问题，请回答并说明理由。', mode: '' }
+      : parse(value, s.follow && now < s.until && !images.length);
     if (!req) return;
     if (req.stop) { s.until = 0; return; }
     demand(empty(s.editor) && !extras(), 'draft');
@@ -127,11 +128,12 @@
     demand(result?.ok, 'session');
   }
   function schedule(s) {
-    if (current !== s || s.timer) return;
+    if (current !== s) return;
+    clearTimeout(s.timer);
     s.timer = setTimeout(() => {
       s.timer = 0;
       scan(s).catch(error => halt(s, error));
-    }, 450);
+    }, 800);
   }
   async function deliver(s, post) {
     demand(same(s) && empty(s.editor), 'draft');
@@ -174,7 +176,7 @@
       const found = locate();
       if (!found) { respond({ ok: false }); return; }
       clear();
-      const s = current = { ...found, id: msg.id, follow: msg.follow };
+      const s = current = { ...found, id: msg.id, follow: msg.follow, photosOnly: msg.photosOnly === true };
       s.observer = new MutationObserver(() => schedule(s));
       s.observer.observe(s.list, { childList: true, subtree: true, characterData: true });
       s.observer.observe(s.title, { childList: true, subtree: true, characterData: true });
