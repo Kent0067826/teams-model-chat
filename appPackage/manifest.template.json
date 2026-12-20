@@ -1,0 +1,54 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.22/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.22",
+  "version": "1.0.0",
+  "id": "${TEAMS_APP_ID}",
+  "developer": {
+    "name": "${APP_DEVELOPER_NAME}",
+    "websiteUrl": "${APP_WEBSITE_URL}",
+    "privacyUrl": "${APP_PRIVACY_URL}",
+    "termsOfUseUrl": "${APP_TERMS_URL}"
+  },
+  "name": {
+    "short": "Model Chat",
+    "full": "Teams Model Chat"
+  },
+  "description": {
+    "short": "在私聊或群聊中向 Claude 或 Gemini 提问。",
+    "full": "直接给 Model Chat 发消息，或在已添加机器人的群聊中 @Model Chat 提问。向所选模型发送问题和相关上下文时，内容会交给对应的外部服务商处理。群聊成员可以看到回复。请遵守组织的数据使用规定。输入 /help 查看命令。"
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#123C53",
+  "defaultInstallScope": "personal",
+  "bots": [
+    {
+      "botId": "${BOT_APP_ID}",
+      "scopes": ["personal", "groupChat"],
+      "isNotificationOnly": false,
+      "supportsFiles": false,
+      "commandLists": [
+        {
+          "scopes": ["personal"],
+          "commands": [
+            { "title": "/help", "description": "查看使用方法" },
+            { "title": "/claude", "description": "切换到 Claude，或在命令后输入问题" },
+            { "title": "/gemini", "description": "切换到 Gemini，或在命令后输入问题" },
+            { "title": "/reset", "description": "清空机器人记住的两个模型的对话上下文" }
+          ]
+        },
+        {
+          "scopes": ["groupChat"],
+          "commands": [
+            { "title": "/help", "description": "查看如何在群聊中向机器人提问" },
+            { "title": "/claude", "description": "切换到 Claude，或在命令后输入问题" },
+            { "title": "/gemini", "description": "切换到 Gemini，或在命令后输入问题" },
+            { "title": "/reset", "description": "清空机器人记住的两个模型的对话上下文" }
+          ]
+        }
+      ]
+    }
+  ]
+}

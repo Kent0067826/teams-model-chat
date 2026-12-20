@@ -1,0 +1,17 @@
+{
+  "name": "teams-model-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A single-tenant Teams chat bot for Claude and Gemini.",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.mjs",
+    "demo": "node scripts/demo.mjs",
+    "test": "node --test",
+    "package:teams": "node --env-file-if-exists=.env scripts/package-teams.mjs"
+  },
+  "dependencies": {
+    "@microsoft/teams.apps": "2.3.0"
+  }
+}
