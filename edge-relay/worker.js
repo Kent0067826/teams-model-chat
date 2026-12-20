@@ -79,12 +79,16 @@ async function handle(msg, sender) {
     if (msg.type === 'ask' && from(s.teams, sender) && s.stage === 'ready') {
       if (!/^\d{13}$/.test(msg.mid) || (s.last && Number(msg.mid) <= Number(s.last)) ||
           !msg.prompt || [...msg.prompt].length > 4000 || (msg.mode && !configModes.includes(msg.mode))) throw Error('format');
+      const files = msg.files || [];
+      if (!Array.isArray(files) || files.length > 3 ||
+          files.some(f => typeof f !== 'string' || !f.startsWith('iVBORw0KGgo')) ||
+          files.reduce((n, f) => n + f.length, 0) > 16 * 1024 * 1024) throw Error('image');
       const now = Date.now();
       const used = s.used.filter(t => now - t < 60000);
       if (used.length >= 6) throw Error('rate');
       await put({ ...s, stage: 'waiting', last: msg.mid, since: now, used: [...used, now] });
       const result = await tell(s.gemini, {
-        type: 'ask', id: s.id, mid: msg.mid, prompt: msg.prompt,
+        type: 'ask', id: s.id, mid: msg.mid, prompt: msg.prompt, files,
         mode: s.mode === 'neon-first' ? s.mode : msg.mode || s.mode,
       });
       if (!result?.ok) throw Error();
@@ -107,7 +111,7 @@ async function handle(msg, sender) {
       return { ok: true };
     }
   } catch (error) {
-    await stop(s, ['format', 'rate', 'size'].includes(error.message) ? error.message : 'session');
+    await stop(s, ['format', 'rate', 'size', 'image'].includes(error.message) ? error.message : 'session');
   }
   return { ok: false };
 }

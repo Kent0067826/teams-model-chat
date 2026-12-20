@@ -91,11 +91,15 @@ function harness(origin = 'https://teams.live.com') {
     d.elementFromPoint = x => [...d.querySelectorAll('*')][Math.floor(x / 10)];
     d.execCommand = (type, _, value) => { assert.equal(type, 'insertText'); d.activeElement.textContent = value; };
     runInNewContext(code('shared.js') + '\n' + code(file), {
-      document: d, chrome, location: { origin, href: origin + '/app', pathname: '/app' },
+      document: d, chrome, File, atob, location: { origin, href: origin + '/app', pathname: '/app' },
       Date: { now: () => clock }, MutationObserver: window.MutationObserver,
       getComputedStyle: () => ({ visibility: 'visible' }), addEventListener: noop,
       setTimeout: (fn, ms) => setTimeout(fn, Math.min(4, ms)), clearTimeout,
-      DataTransfer: class { setData(name, value) { this[name] = value; } },
+      DataTransfer: class {
+        files = [];
+        items = { add: f => this.files.push(f) };
+        setData(name, value) { this[name] = value; }
+      },
       ClipboardEvent: class extends window.Event {
         constructor(type, init) { super(type, init); this.clipboardData = init.clipboardData; }
       },
@@ -103,7 +107,7 @@ function harness(origin = 'https://teams.live.com') {
     return { d, layout };
   }
   const t = page('teams.js', origin,
-    '<h2 data-tid="chat-title">Demo (You)</h2><main data-tid="message-pane-list-viewport"></main>' +
+    '<div id="chat-header-48:notes"><h2 data-tid="chat-title">Demo (You)</h2></div><main data-tid="message-pane-list-viewport"></main>' +
     '<div data-tid="ckeditor" role="textbox" contenteditable="true"></div><button data-tid="sendMessageCommands-send">Send</button>');
   const g = page('gemini.js', 'https://gemini.google.com',
     '<input-area-v2><rich-textarea><div role="textbox" contenteditable="true"></div></rich-textarea>' +
@@ -113,7 +117,25 @@ function harness(origin = 'https://teams.live.com') {
   Object.assign(list, { scrollHeight: 100, scrollTop: 0, clientHeight: 100 });
   const composer = t.d.querySelector('[role=textbox]');
   const answers = [], questions = [];
-  const controls = { echo: true, pause: false };
+  const controls = { echo: true, pause: false, uploads: [] };
+  const originalCreate = t.d.createElement.bind(t.d);
+  t.d.createElement = tag => tag !== 'canvas' ? originalCreate(tag) : {
+    getContext() { return { drawImage: img => { if (img.invalid) throw Error('tainted'); } }; },
+    toDataURL: () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==',
+  };
+  g.d.querySelector('[role=textbox]').addEventListener('paste', e => {
+    for (const file of e.clipboardData.files) {
+      controls.uploads.push(file);
+      if (controls.ignoreUpload) continue;
+      const img = g.d.createElement('img');
+      img.className = 'gem-attachment-style-img';
+      Object.assign(img, { complete: true, naturalWidth: 384 });
+      const remove = g.d.createElement('button');
+      remove.setAttribute('aria-label', '移除附件');
+      g.d.querySelector('input-area-v2').append(img, remove);
+    }
+    g.layout();
+  });
   function add(value) {
     advance(10);
     const row = t.d.createElement('div');
@@ -145,6 +167,12 @@ function harness(origin = 'https://teams.live.com') {
     q.innerHTML = '<div class="query-text"><h5 class="cdk-visually-hidden screen-reader-user-query-label"></h5><p class="query-text-line" aria-hidden="true"></p></div>';
     q.querySelector('h5').textContent = '你说 ' + editor.textContent;
     q.querySelector('.query-text-line').textContent = editor.textContent;
+    for (const img of g.d.querySelectorAll('input-area-v2 img')) {
+      img.className = 'preview-image';
+      if (controls.lostUpload) img.remove();
+      else q.append(img);
+    }
+    for (const remove of g.d.querySelectorAll('[aria-label="移除附件"]')) remove.remove();
     questions.push(editor.textContent);
     editor.textContent = '';
     g.d.body.append(q);
@@ -196,6 +224,55 @@ test('wrong chat, missing consent, existing conversation and drafts cannot arm',
   const c = harness();
   c.complete();
   assert.equal((await c.popup(start)).code, 'gemini');
+  const d = harness();
+  d.t.d.querySelector('h2').parentElement.id = 'chat-header-someone-else';
+  assert.equal((await d.popup(start)).code, 'teams');
+  const e = harness();
+  e.g.d.querySelector('input-area-v2').insertAdjacentHTML('afterbegin', '<button aria-label="移除附件"></button>');
+  e.g.layout();
+  assert.equal((await e.popup(start)).code, 'gemini');
+});
+
+function photo(h, prompt, count = 1) {
+  const row = h.add(prompt);
+  for (let i = 0; i < count; i++) {
+    const img = h.t.d.createElement('img');
+    Object.assign(img, { complete: true, naturalWidth: 384, naturalHeight: 164,
+      src: 'blob:https://teams.cloud.microsoft/private-fixture-' + i });
+    row.querySelector('p').append(img);
+  }
+  h.t.layout();
+  return row;
+}
+test('rendered pictures become PNG files, without URLs, filenames or persisted image data', async () => {
+  const h = harness('https://teams.cloud.microsoft');
+  await h.popup({ ...start, site: 'school', follow: true });
+  photo(h, 'Gemini，请读图', 2);
+  await until(() => h.answers.length === 1 && h.session.relay.stage === 'ready');
+  assert.deepEqual(h.controls.uploads.map(f => f.name), ['image-1.png', 'image-2.png']);
+  assert.equal(h.controls.uploads[0].type, 'image/png');
+  assert.equal(h.controls.uploads[0].size, 16);
+  assert.deepEqual(h.questions, ['请读图']);
+  assert.doesNotMatch(JSON.stringify([h.local, h.session]), /private-fixture|iVBOR|请读图/);
+  photo(h, 'a private note');
+  await delay(50);
+  assert.equal(h.controls.uploads.length, 2);
+  photo(h, 'Gemini');
+  await until(() => h.answers.length === 2);
+  assert.match(h.questions[1], /图片/);
+});
+test('no partial sends after unreadable, rejected, excessive or missing images', async () => {
+  for (const kind of ['invalid', 'tooMany', 'ignoreUpload', 'lostUpload']) {
+    const h = harness();
+    await h.popup(start);
+    h.controls[kind] = true;
+    const row = photo(h, 'Gemini，image', kind === 'tooMany' ? 4 : 1);
+    if (kind === 'invalid') row.querySelector('img').invalid = true;
+    await until(() => h.session.relay.stage === 'error');
+    assert.equal(h.session.relay.code, ['invalid', 'tooMany'].includes(kind) ? 'image' : 'upload');
+    assert.equal(h.questions.length, kind === 'lostUpload' ? 1 : 0);
+    assert.equal(h.answers.length, 0);
+  }
 });
 
 test('a different chat, new message or user stopping during generation prevents posting', async () => {

@@ -56,7 +56,7 @@ const Relay = (() => {
   }
   function fail(id, error) {
     // No text, user names, URLs or browser errors in diagnostics.
-    const code = /^(draft|button|changed|timeout|upgrade|mode|busy|input|size|uncertain|session|rate|format|model)$/.test(error?.message)
+    const code = /^(draft|button|changed|timeout|upgrade|mode|busy|input|size|uncertain|session|rate|format|model|image|upload)$/.test(error?.message)
       ? error.message : 'changed';
     chrome.runtime.sendMessage({ type: 'fail', id, code }).catch(() => {});
   }

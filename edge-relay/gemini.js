@@ -26,7 +26,11 @@
     const temp = one('button[aria-label="关闭临时对话"],button[aria-label="Turn off temporary chat"]');
     return '账号 ' + account() + ' · ' + mode + (temp ? ' · 临时对话' : '');
   }
-  const fresh = () => isApp() && empty(editor()) && !blocked() && !questions().length && !answers().length;
+  const previews = () => all('input-area-v2 img.gem-attachment-style-img,input-area-v2 img.preview-image');
+  const removers = () => all('input-area-v2 button[aria-label="移除附件"],input-area-v2 button[aria-label="Remove attachment"],' +
+    'input-area-v2 button[aria-label="Remove file"],input-area-v2 button[aria-label="移除文件"]');
+  const clearInput = () => empty(editor()) && !previews().length && !removers().length;
+  const fresh = () => isApp() && clearInput() && !blocked() && !questions().length && !answers().length;
   let current;
   function same(s) {
     return normal(s) && location.href === s.href && questions().length === s.turns && answers().length === s.turns &&
@@ -86,16 +90,50 @@
     const state = await chrome.runtime.sendMessage({ type: 'guard', id: s.id, mid });
     demand(state?.ok && same(s));
   }
+  function verifyAttachments(count) {
+    const photos = previews();
+    return photos.length === count && removers().length === count &&
+      photos.every(img => img.complete && img.naturalWidth > 0) &&
+      !all('input-area-v2 [role="progressbar"],input-area-v2 [aria-busy="true"]').length;
+  }
+  async function attach(s, files, input) {
+    const transfer = new DataTransfer();
+    for (const [index, data] of files.entries()) {
+      const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(data) :
+        Uint8Array.from(atob(data), c => c.charCodeAt(0));
+      transfer.items.add(new File([bytes], 'image-' + (index + 1) + '.png', { type: 'image/png' }));
+    }
+    input.focus();
+    demand(same(s) && clearInput() && document.activeElement === input, 'draft');
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }));
+    for (let i = 0; i < 60; i++) {
+      await wait(500);
+      demand(same(s) && input === editor() && empty(input), 'draft');
+      demand(previews().length <= files.length && removers().length <= files.length, 'upload');
+      if (verifyAttachments(files.length) && one(sendSelector) && !one(sendSelector).disabled) {
+        await wait(500);
+        if (verifyAttachments(files.length)) return;
+      }
+    }
+    throw Error('upload');
+  }
   async function ask(s, msg) {
-    demand(!s.busy && same(s) && empty(editor()), 'busy');
+    demand(!s.busy && same(s) && clearInput(), 'busy');
     s.busy = true;
     const mode = await choose(s, msg.mode);
     await guard(s, msg.mid);
     const input = editor();
+    const files = msg.files || [];
+    if (files.length) {
+      await attach(s, files, input);
+      await guard(s, msg.mid);
+    }
+    demand(verifyAttachments(files.length), 'upload');
     await write(input, msg.prompt, () => same(s) && editor() === input, false);
     await guard(s, msg.mid);
     demand(editor() === input && text(input) === msg.prompt && same(s));
     demand(selectedMode() === mode, 'mode');
+    demand(verifyAttachments(files.length), 'upload');
     press(one(sendSelector));
     const deadline = Date.now() + 180000;
     let prior = '';
@@ -115,6 +153,7 @@
       demand(question.replace(/\s+/g, ' ') === msg.prompt.replace(/\s+/g, ' '));
       const last = a.at(-1);
       if (!one(copying, last) || all(generating).length) { prior = ''; continue; }
+      demand(q.at(-1).querySelectorAll('img.preview-image').length === files.length, 'upload');
       const result = text(one('message-content', last));
       if (!result || result !== prior) { prior = result; continue; }
       demand([...result].length <= 3400, 'size');

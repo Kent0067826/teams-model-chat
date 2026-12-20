@@ -9,7 +9,8 @@
   const mid = row => row?.getAttribute('data-mid') || '';
   const body = row => row?.querySelector('[id="content-' + mid(row) + '"]');
   const nearEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight < 80;
-  const onlyMe = title => !!title && /[(（]\s*(?:You|你|我自己)\s*[)）]$/i.test(text(title)) &&
+  const onlyMe = title => !!title?.closest('[id="chat-header-48:notes"]') &&
+    /[(（]\s*(?:You|你|我自己|您)\s*[)）]$/i.test(text(title)) &&
     document.title.includes(text(title)) && ['https://teams.cloud.microsoft', 'https://teams.microsoft.com',
       'https://teams.live.com'].includes(location.origin);
   const extras = () => Relay.all('[data-tid="attachment-preview"],[data-tid="file-preview"],[data-tid="quote-reply"]').length > 0;
@@ -37,22 +38,58 @@
     clear();
     fail(s.id, error);
   }
-  function plain(row) {
+  function read(row) {
     const node = body(row);
     const wrapper = row.closest('[data-testid="message-wrapper"]') || row;
     if (!node || !node.getClientRects().length || wrapper.querySelector(
       'blockquote,[data-tid*="quoted"],[data-tid*="reply-preview"],[data-tid*="forwarded"],' +
-      '[data-tid*="attachment"],[data-tid*="file-card"],[data-tid*="message-edited"]'
-    )) return '';
-    for (const el of node.querySelectorAll('*')) {
-      if (!/^(P|DIV|SPAN|BR)$/.test(el.tagName) || el.matches('[hidden],[aria-hidden="true"],[contenteditable="false"]')) return '';
+      '[data-tid*="file-card"],[data-tid*="message-edited"],[data-tid*="link-preview"]'
+    )) return;
+    const images = [...node.querySelectorAll('img')];
+    const value = text(node);
+    const explicit = /^gemini(?:[\s，,:：]|$)/i.test(value);
+    // Images must be inside this exact new message. No avatars, files, quotes,
+    // link previews, ambient notes or images from surrounding messages.
+    if (images.length && !explicit) return;
+    if (!images.length && wrapper.querySelector('[data-tid*="attachment"]')) {
+      demand(!explicit, 'image');
+      return;
     }
-    return text(node);
+    for (const el of node.querySelectorAll('*')) {
+      const visual = images.length && (el.tagName === 'IMG' || el.querySelector('img'));
+      if (visual && /^(IMG|P|DIV|SPAN|FIGURE|PICTURE|BUTTON)$/.test(el.tagName)) continue;
+      if (!/^(P|DIV|SPAN|BR|B|STRONG|EM|I|U|UL|OL|LI|H[1-6]|PRE|CODE)$/.test(el.tagName) ||
+          el.matches('[hidden],[aria-hidden="true"],[contenteditable="false"]')) return;
+    }
+    return { value, images };
+  }
+  function source(img) { return img.currentSrc || img.src; }
+  async function pixels(img) {
+    // Re-encode only already-rendered pixels. Never pass URLs, cookies, EXIF,
+    // original names or file handles across the two sites.
+    try {
+      if (!img.complete) await Promise.race([img.decode(), wait(7000)]);
+      const w = img.naturalWidth, h = img.naturalHeight;
+      demand(img.complete && img.getClientRects().length && w >= 32 && h >= 32 &&
+        !img.closest('[hidden],[data-tid*="emoji"],[data-tid*="avatar"]') &&
+        /^(blob:https:\/\/teams\.|data:image\/(?:png|jpeg|webp);base64,|https:\/\/)/i.test(source(img)), 'image');
+      const factor = Math.min(1, 3072 / Math.max(w, h), Math.sqrt(5000000 / (w * h)));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(w * factor);
+      canvas.height = Math.round(h * factor);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const png = canvas.toDataURL('image/png');
+      demand(png.startsWith('data:image/png;base64,'), 'image');
+      return png.slice(22);
+    } catch { throw Error('image'); }
   }
   function same(s) {
     const j = s.job;
-    return !!j && valid(s) && nearEnd(s.list) && !extras() && last(s.list) === j.row &&
-      mid(j.row) === j.mid && plain(j.row) === j.value;
+    if (!j || !valid(s) || !nearEnd(s.list) || extras() || last(s.list) !== j.row || mid(j.row) !== j.mid) return false;
+    const now = read(j.row);
+    return now?.value === j.value && now.images.length === j.images.length &&
+      now.images.every((img, i) => img === j.images[i] && source(img) === j.sources[i]);
   }
   async function scan(s) {
     if (current !== s) return;
@@ -63,16 +100,25 @@
     if (!row || !/^\d{13}$/.test(key) || Number(key) <= s.high) return;
     const now = Date.now();
     if (Number(key) <= s.since || now - Number(key) > 90000 || Number(key) - now > 20000) return;
-    const value = plain(row);
-    if (!value) return;
+    const message = read(row);
+    if (!message?.value) return;
+    const { value, images } = message;
     s.high = Number(key);
-    const req = parse(value, s.follow && now < s.until);
+    const req = images.length && /^gemini[\s，,:：]*$/i.test(value)
+      ? { prompt: '请识别并解释所附图片的内容。', mode: '' } : parse(value, s.follow && now < s.until && !images.length);
     if (!req) return;
     if (req.stop) { s.until = 0; return; }
     demand(empty(s.editor) && !extras(), 'draft');
     demand([...req.prompt].length <= 4000, 'size');
-    s.job = { mid: key, row, value, sent: false };
-    const result = await chrome.runtime.sendMessage({ type: 'ask', id: s.id, mid: key, ...req });
+    demand(images.length <= 3, 'image');
+    s.job = { mid: key, row, value, sent: false, images, sources: images.map(source) };
+    const files = [];
+    for (const img of images) {
+      files.push(await pixels(img));
+      demand(files.reduce((n, file) => n + file.length, 0) <= 16 * 1024 * 1024, 'image');
+    }
+    demand(same(s) && empty(s.editor), 'changed');
+    const result = await chrome.runtime.sendMessage({ type: 'ask', id: s.id, mid: key, ...req, files });
     demand(result?.ok, 'session');
   }
   function schedule(s) {
