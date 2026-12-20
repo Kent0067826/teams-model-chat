@@ -8,11 +8,12 @@
 
 | 希望怎么用 | 从哪里开始 |
 | --- | --- |
+| 想用学校账号给个人号发消息，由个人号自动回复 | 先看[个人版 Teams 核对步骤与接口限制](docs/personal.zh-CN.md)，分别测试外部聊天和模型接入 |
 | 只能使用学校或单位允许的应用 | 看[现成应用与权限对照](docs/options.zh-CN.md)，先检查商店里的 PLAI 和 Microsoft Cowork |
 | 选中一条消息让 AI 私信回复，或让固定群聊里的关键词触发回答 | 看[Teams Workflows 操作指南](docs/workflows.zh-CN.md)，需要获准的模型接口和流程权限 |
 | 在一个固定聊天窗口随时切换模型、连续追问 | 按下文部署机器人，限制为指定用户使用 |
 
-机器人有独立的聊天窗口。给真实联系人发的私信仍会发给那个人。应用中的 `personal` 表示与机器人的一对一对话，本项目面向工作或学校账号，未验证个人版 Teams Free。[Teams 机器人交互方式](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/design/bots)
+机器人有独立的聊天窗口。给真实联系人发的私信仍会发给那个人。应用中的 `personal` 表示与机器人的一对一对话，本项目要求使用工作或学校账号。[Teams 机器人交互方式](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/design/bots)
 
 ## 部署后怎样聊天
 

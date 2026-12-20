@@ -2,7 +2,7 @@
 
 以下按 Microsoft Teams 工作或学校账号讨论。实际可用的应用和模型取决于所在地区及组织配置。
 
-**想要一个像联系人一样的聊天对象，直接给机器人发私信。** 用户只需打开 Teams。部署者负责把机器人接入 Teams，并从获准的服务端调用模型。这里的 `personal` 指机器人与用户一对一聊天，和使用个人微软账号登录的 Teams Free 是两个概念。本项目面向单个 Microsoft Entra 租户，未验证 Teams Free。[Teams 应用范围](https://learn.microsoft.com/en-us/microsoftteams/platform/reference/teams-developer-cli/app) · [上传自定义应用](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/apps/apps-upload)
+**想要一个像联系人一样的聊天对象，直接给机器人发私信。** 用户只需打开 Teams。部署者负责把机器人接入 Teams，并从获准的服务端调用模型。这里的 `personal` 指机器人与用户一对一聊天，和使用个人微软账号登录的 Teams Free 是两个概念。本项目面向单个 Microsoft Entra 租户。个人账号参见[个人版核对步骤与接入限制](personal.zh-CN.md)。[Teams 应用范围](https://learn.microsoft.com/en-us/microsoftteams/platform/reference/teams-developer-cli/app) · [上传自定义应用](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/apps/apps-upload)
 
 ## 按实际权限选路线
 
