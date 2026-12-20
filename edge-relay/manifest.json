@@ -11,12 +11,12 @@
   "content_scripts": [
     {
       "matches": ["https://teams.cloud.microsoft/*", "https://teams.microsoft.com/*", "https://teams.live.com/*"],
-      "js": ["shared.js", "teams.js"],
+      "js": ["shared.js", "format.js", "teams.js"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://gemini.google.com/*"],
-      "js": ["shared.js", "gemini.js"],
+      "js": ["shared.js", "format.js", "gemini.js"],
       "run_at": "document_idle"
     }
   ]

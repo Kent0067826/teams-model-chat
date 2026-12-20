@@ -16,7 +16,7 @@ test('extension is restricted to Teams and Gemini web origins and packaged scrip
   assert.deepEqual(m.host_permissions, ['https://teams.cloud.microsoft/*', 'https://teams.microsoft.com/*',
     'https://teams.live.com/*', 'https://gemini.google.com/*']);
   assert.deepEqual(m.content_scripts.flatMap(c => c.matches), m.host_permissions);
-  for (const f of ['worker.js', 'shared.js', 'gemini.js', 'teams.js', 'popup.js']) {
+  for (const f of ['worker.js', 'shared.js', 'format.js', 'gemini.js', 'teams.js', 'popup.js']) {
     assert.doesNotMatch(code(f), /fetch\(|XMLHttpRequest|document\.cookie|navigator\.clipboard|localStorage/);
   }
 });
@@ -90,8 +90,8 @@ function harness(origin = 'https://teams.live.com') {
     layout();
     d.elementFromPoint = x => [...d.querySelectorAll('*')][Math.floor(x / 10)];
     d.execCommand = (type, _, value) => { assert.equal(type, 'insertText'); d.activeElement.textContent = value; };
-    runInNewContext(code('shared.js') + '\n' + code(file), {
-      document: d, chrome, File, atob, location: { origin, href: origin + '/app', pathname: '/app' },
+    runInNewContext(code('shared.js') + '\n' + code('format.js') + '\n' + code(file), {
+      document: d, chrome, File, atob, TextEncoder, location: { origin, href: origin + '/app', pathname: '/app' },
       Date: { now: () => clock }, MutationObserver: window.MutationObserver,
       getComputedStyle: () => ({ visibility: 'visible' }), addEventListener: noop,
       setTimeout: (fn, ms) => setTimeout(fn, Math.min(4, ms)), clearTimeout,
@@ -117,7 +117,7 @@ function harness(origin = 'https://teams.live.com') {
   Object.assign(list, { scrollHeight: 100, scrollTop: 0, clientHeight: 100 });
   const composer = t.d.querySelector('[role=textbox]');
   const answers = [], questions = [];
-  const controls = { echo: true, pause: false, uploads: [] };
+  const controls = { echo: true, pause: false, uploads: [], rich: [] };
   const originalCreate = t.d.createElement.bind(t.d);
   t.d.createElement = tag => tag !== 'canvas' ? originalCreate(tag) : {
     getContext() { return { drawImage: img => { if (img.invalid) throw Error('tainted'); } }; },
@@ -148,7 +148,15 @@ function harness(origin = 'https://teams.live.com') {
     return row;
   }
   add('Gemini，old content');
-  composer.addEventListener('paste', event => { composer.textContent = event.clipboardData['text/plain']; });
+  composer.addEventListener('paste', event => {
+    const html = event.clipboardData['text/html'];
+    if (html) {
+      controls.rich.push(html);
+      composer.innerHTML = html;
+    } else composer.textContent = event.clipboardData['text/plain'];
+    if (controls.truncate) composer.textContent = composer.textContent.slice(0, 10);
+    t.layout();
+  });
   t.d.querySelector('button').onclick = () => {
     const value = composer.textContent;
     answers.push(value);
@@ -158,6 +166,7 @@ function harness(origin = 'https://teams.live.com') {
   function complete() {
     const a = g.d.createElement('model-response');
     a.innerHTML = '<message-content>answer ' + questions.length + '</message-content><button aria-label="复制">Copy</button>';
+    if (controls.richAnswer) a.querySelector('message-content').innerHTML = controls.richAnswer;
     g.d.body.append(a);
     g.layout();
   }
@@ -323,6 +332,55 @@ test('missing delivery echo stops after one click, without retry', async () => {
   await until(() => h.session.relay.stage === 'error');
   assert.equal(h.session.relay.code, 'uncertain');
   assert.equal(h.answers.length, 1);
+});
+
+test('rich text survives a long round trip and strips controls, attributes and executable markup', async () => {
+  const h = harness();
+  h.controls.richAnswer = '<div class="markdown"><h2>Overview</h2><p><b>Bold</b> <i>斜体</i>' +
+    '长文'.repeat(3500) + '</p><ul><li>one</li></ul><ol><li>two</li></ol>' +
+    '<response-element>Language<button>Copy code</button><pre><code>x &lt; 3 &amp;&amp; y</code></pre></response-element>' +
+    '<table><tr><td>day</td><td>week</td></tr></table><p>last <a href="https://invalid.example/">site</a>' +
+    '<img src="https://test.invalid/img"><script>bad()</script><i onclick="bad()">safe</i>' +
+    '<sources-carousel-inline>private.png</sources-carousel-inline></p></div>';
+  await h.popup(start);
+  h.add('Gemini，' + '长问题'.repeat(3000));
+  await until(() => h.session.relay.stage === 'error' || (h.answers.length && h.session.relay.stage === 'ready'));
+  assert.equal(h.session.relay.stage, 'ready');
+  assert.equal(h.questions[0].length, 9000);
+  assert.equal(h.answers.length, 1);
+  assert.equal(h.answers[0].match(/长文/g).length, 3500);
+  const [html] = h.controls.rich;
+  for (const tag of ['h2', 'b', 'i', 'ol', 'ul', 'pre', 'code', 'table']) assert.ok(html.includes('<' + tag + '>'));
+  assert.match(html, /x &lt; 3 &amp;&amp; y/);
+  assert.doesNotMatch(html, /button|Copy code|Language|private.png|script|https:|bad\(|href|onclick|<img/);
+  assert.doesNotMatch(JSON.stringify([h.session, h.local]), /Overview|长文|长问题/);
+});
+test('long answers are segmented between complete blocks with verified echoes and no replay', async () => {
+  const h = harness();
+  h.controls.richAnswer = '<div class="markdown">' + ['first', 'second', 'last'].map(x =>
+    '<p>' + x + '好'.repeat(11000) + '</p>').join('') + '</div>';
+  await h.popup(start);
+  h.add('Gemini，three chapters');
+  await until(() => h.session.relay.stage === 'error' || (h.answers.length && h.session.relay.stage === 'ready'));
+  assert.equal(h.answers.length, 3);
+  for (const [i, word] of ['first', 'second', 'last'].entries()) {
+    assert.ok(h.answers[i].includes('(' + (i + 1) + '/3)'));
+    assert.ok(h.answers[i].includes(word));
+    assert.equal(h.answers[i].match(/好/g).length, 11000);
+  }
+  assert.equal(h.questions.length, 1);
+});
+test('if one block is oversized or a draft is truncated, never send a partial answer', async () => {
+  for (const truncate of [false, true]) {
+    const h = harness();
+    h.controls.truncate = truncate;
+    h.controls.richAnswer = '<p>intro</p><pre>' + 'a'.repeat(truncate ? 5000 : 50000) + '</pre>';
+    await h.popup(start);
+    h.add('Gemini，one huge block');
+    await until(() => h.session.relay.stage === 'error');
+    assert.equal(h.session.relay.code, truncate ? 'input' : 'size');
+    assert.equal(h.answers.length, 0);
+  }
 });
 
 function modeMenu(h, status = 'ready') {

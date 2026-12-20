@@ -68,7 +68,7 @@ async function handle(msg, sender) {
     if (s.id) {
       try {
         const status = await Promise.all([s.teams, s.gemini].map(p => tell(p, { type: 'health', id: s.id })));
-        if (status.some(r => !r?.ok) || (s.since && Date.now() - s.since > 240000)) throw Error();
+        if (status.some(r => !r?.ok) || (s.since && Date.now() - s.since > 480000)) throw Error();
       } catch { await stop(s, 'session'); return { stage: 'error', code: 'session' }; }
     }
     return { stage: s.stage, code: s.code };
@@ -78,7 +78,7 @@ async function handle(msg, sender) {
   try {
     if (msg.type === 'ask' && from(s.teams, sender) && s.stage === 'ready') {
       if (!/^\d{13}$/.test(msg.mid) || (s.last && Number(msg.mid) <= Number(s.last)) ||
-          !msg.prompt || [...msg.prompt].length > 4000 || (msg.mode && !configModes.includes(msg.mode))) throw Error('format');
+          !msg.prompt || [...msg.prompt].length > 20000 || (msg.mode && !configModes.includes(msg.mode))) throw Error('format');
       const files = msg.files || [];
       if (!Array.isArray(files) || files.length > 3 ||
           files.some(f => typeof f !== 'string' || !f.startsWith('iVBORw0KGgo')) ||
@@ -98,10 +98,12 @@ async function handle(msg, sender) {
       return await tell(s.teams, { type: 'guard', id: s.id, mid: s.last });
     }
     if (msg.type === 'answer' && from(s.gemini, sender) && s.stage === 'waiting' && msg.mid === s.last) {
-      if (!msg.answer || [...msg.answer].length > 3400) throw Error('size');
+      if (!Array.isArray(msg.parts) || !msg.parts.length || msg.parts.length > 8 ||
+          msg.parts.some(p => typeof p?.plain !== 'string' || p.plain.length > 98304 ||
+            typeof p.html !== 'string' || p.html.length > 49152)) throw Error('size');
       const mode = ['deep', 'auto', 'fast', 'code'].includes(msg.mode) ? msg.mode : '';
       await put({ ...s, stage: 'posting', lastMode: mode });
-      const result = await tell(s.teams, { type: 'answer', id: s.id, mid: s.last, answer: msg.answer,
+      const result = await tell(s.teams, { type: 'answer', id: s.id, mid: s.last, parts: msg.parts,
         mode, fallback: s.mode === 'neon-first' && mode !== 'deep' });
       if (!result?.ok) throw Error();
       return { ok: true };

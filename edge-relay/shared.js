@@ -21,19 +21,21 @@ const Relay = (() => {
     demand(el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), 'button');
     el.click();
   }
-  async function write(editor, value, valid, paste) {
+  async function write(editor, value, valid, paste, html = '') {
     demand(valid() && !blocked() && empty(editor), 'draft');
     editor.focus();
     demand(document.activeElement === editor && valid() && !blocked() && empty(editor), 'draft');
     if (paste) {
       const data = new DataTransfer();
       data.setData('text/plain', value);
+      if (html) data.setData('text/html', html);
       editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
     } else {
       document.execCommand('insertText', false, value);
     }
     await wait(420);
-    demand(valid() && text(editor) === value, 'input');
+    demand(valid() && (paste ? RelayFormat.matches(editor, value) :
+      text(editor).replace(/\s+/g, ' ') === value.replace(/\s+/g, ' ')), 'input');
   }
   function parse(value, open) {
     const message = clean(value);

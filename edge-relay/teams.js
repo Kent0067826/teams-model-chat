@@ -86,7 +86,12 @@
   }
   function same(s) {
     const j = s.job;
-    if (!j || !valid(s) || !nearEnd(s.list) || extras() || last(s.list) !== j.row || mid(j.row) !== j.mid) return false;
+    if (!j || !valid(s) || !nearEnd(s.list) || extras()) return false;
+    if (j.echo) {
+      const latest = last(s.list);
+      return mid(latest) === j.echo.key && RelayFormat.matches(body(latest), j.echo.plain);
+    }
+    if (last(s.list) !== j.row || mid(j.row) !== j.mid) return false;
     const now = read(j.row);
     return now?.value === j.value && now.images.length === j.images.length &&
       now.images.every((img, i) => img === j.images[i] && source(img) === j.sources[i]);
@@ -109,7 +114,7 @@
     if (!req) return;
     if (req.stop) { s.until = 0; return; }
     demand(empty(s.editor) && !extras(), 'draft');
-    demand([...req.prompt].length <= 4000, 'size');
+    demand([...req.prompt].length <= 20000, 'size');
     demand(images.length <= 3, 'image');
     s.job = { mid: key, row, value, sent: false, images, sources: images.map(source) };
     const files = [];
@@ -128,29 +133,35 @@
       scan(s).catch(error => halt(s, error));
     }, 450);
   }
-  async function reply(s, msg) {
-    demand(same(s) && !s.job.sent && msg.mid === s.job.mid);
-    s.job.sent = true;
-    const label = { deep: 'Neon', auto: '自动', fast: '日常', code: 'Carbon' }[msg.mode];
-    const value = '【Gemini 网页】' + (label ? (msg.fallback ? 'Neon 不可用，已选' : '') + label + ' · ' : '') + msg.answer;
-    await write(s.editor, value, () => same(s), true);
-    demand(same(s) && text(s.editor) === value);
+  async function deliver(s, post) {
+    demand(same(s) && empty(s.editor), 'draft');
+    await write(s.editor, post.plain, () => same(s), true, post.html);
+    demand(same(s) && RelayFormat.matches(s.editor, post.plain));
     press(one(sendSelector));
     for (let i = 0; i < 24; i++) {
       await wait(500);
       demand(valid(s));
       const row = last(s.list);
-      if (Number(mid(row)) <= Number(msg.mid) || !empty(s.editor)) continue;
-      demand(text(body(row)) === value && !row.querySelector('[data-tid*="failed"]'), 'uncertain');
+      if (!/^\d{13}$/.test(mid(row)) || Number(mid(row)) <= s.high || !empty(s.editor) || !body(row)) continue;
+      demand(RelayFormat.matches(body(row), post.plain) && !row.querySelector('[data-tid*="failed"]'), 'uncertain');
       s.high = Number(mid(row));
-      s.until = Date.now() + 600000;
-      const ack = await chrome.runtime.sendMessage({ type: 'echo', id: s.id, mid: msg.mid });
-      demand(ack?.ok, 'session');
-      s.job = null;
-      schedule(s);
+      s.job.echo = { key: mid(row), plain: post.plain };
       return;
     }
     throw Error('uncertain');
+  }
+  async function reply(s, msg) {
+    demand(same(s) && !s.job.sent && msg.mid === s.job.mid);
+    s.job.sent = true;
+    const label = { deep: 'Neon', auto: '自动', fast: '日常', code: 'Carbon' }[msg.mode] || '';
+    const title = (msg.fallback ? 'Neon 不可用，已选' : '') + label;
+    const posts = msg.parts.map((p, i) => RelayFormat.post(p, title, i, msg.parts.length));
+    for (const post of posts) await deliver(s, post);
+    s.until = Date.now() + 600000;
+    const ack = await chrome.runtime.sendMessage({ type: 'echo', id: s.id, mid: msg.mid });
+    demand(ack?.ok, 'session');
+    s.job = null;
+    schedule(s);
   }
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;

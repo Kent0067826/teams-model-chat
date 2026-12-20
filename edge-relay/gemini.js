@@ -131,11 +131,11 @@
     demand(verifyAttachments(files.length), 'upload');
     await write(input, msg.prompt, () => same(s) && editor() === input, false);
     await guard(s, msg.mid);
-    demand(editor() === input && text(input) === msg.prompt && same(s));
+    demand(editor() === input && text(input).replace(/\s+/g, ' ') === msg.prompt.replace(/\s+/g, ' ') && same(s));
     demand(selectedMode() === mode, 'mode');
     demand(verifyAttachments(files.length), 'upload');
     press(one(sendSelector));
-    const deadline = Date.now() + 180000;
+    const deadline = Date.now() + 300000;
     let prior = '';
     while (Date.now() < deadline) {
       await wait(850);
@@ -154,15 +154,15 @@
       const last = a.at(-1);
       if (!one(copying, last) || all(generating).length) { prior = ''; continue; }
       demand(q.at(-1).querySelectorAll('img.preview-image').length === files.length, 'upload');
-      const result = text(one('message-content', last));
-      if (!result || result !== prior) { prior = result; continue; }
-      demand([...result].length <= 3400, 'size');
+      const parts = RelayFormat.extract(one('message-content', last));
+      const result = JSON.stringify(parts);
+      if (!parts.length || result !== prior) { prior = result; continue; }
       demand(empty(editor()) && last !== s.last);
       s.turns++;
       s.href = location.href;
       s.last = last;
       s.busy = false;
-      const sent = await chrome.runtime.sendMessage({ type: 'answer', id: s.id, mid: msg.mid, answer: result, mode });
+      const sent = await chrome.runtime.sendMessage({ type: 'answer', id: s.id, mid: msg.mid, parts, mode });
       demand(sent?.ok, 'session');
       return;
     }
