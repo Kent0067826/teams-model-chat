@@ -34,8 +34,9 @@ const Relay = (() => {
       document.execCommand('insertText', false, value);
     }
     await wait(420);
-    demand(valid() && (paste ? RelayFormat.matches(editor, value) :
-      text(editor).replace(/\s+/g, ' ') === value.replace(/\s+/g, ' ')), 'input');
+    demand(valid(), 'changed');
+    demand(paste ? RelayFormat.matches(editor, value) :
+      text(editor).replace(/\s+/g, ' ') === value.replace(/\s+/g, ' '), 'input');
   }
   function parse(value, open) {
     const message = clean(value);

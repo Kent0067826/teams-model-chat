@@ -120,8 +120,11 @@ function harness(origin = 'https://teams.live.com') {
   const controls = { echo: true, pause: false, uploads: [], rich: [] };
   const originalCreate = t.d.createElement.bind(t.d);
   t.d.createElement = tag => tag !== 'canvas' ? originalCreate(tag) : {
-    getContext() { return { drawImage: img => { if (img.invalid) throw Error('tainted'); } }; },
-    toDataURL: () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==',
+    getContext() { return { drawImage: img => {
+      if (img.invalid) throw Error('tainted');
+      this.png = img.fixturePng || 'iVBORw0KGgoAAAANSUhEUg==';
+    } }; },
+    toDataURL() { return 'data:image/png;base64,' + this.png; },
   };
   g.d.querySelector('[role=textbox]').addEventListener('paste', e => {
     for (const file of e.clipboardData.files) {
@@ -155,6 +158,7 @@ function harness(origin = 'https://teams.live.com') {
       composer.innerHTML = html;
     } else composer.textContent = event.clipboardData['text/plain'];
     if (controls.truncate) composer.textContent = composer.textContent.slice(0, 10);
+    if (controls.onPaste) controls.onPaste(list);
     t.layout();
   });
   t.d.querySelector('button').onclick = () => {
@@ -281,6 +285,47 @@ test('no partial sends after unreadable, rejected, excessive or missing images',
     assert.equal(h.session.relay.code, ['invalid', 'tooMany'].includes(kind) ? 'image' : 'upload');
     assert.equal(h.questions.length, kind === 'lostUpload' ? 1 : 0);
     assert.equal(h.answers.length, 0);
+  }
+});
+
+test('school photo refresh accepts only identical re-encoded pixels on the same message', async () => {
+  for (const change of ['url', 'remount', 'altered', 'unreadable', 'newer']) {
+    const h = harness('https://teams.cloud.microsoft');
+    h.controls.pause = true;
+    await h.popup({ ...start, site: 'school', photosOnly: true });
+    const row = photo(h, '');
+    await until(() => h.questions.length === 1);
+    const original = row.querySelector('img');
+    const image = change === 'remount' ? h.t.d.createElement('img') : original;
+    if (image !== original) {
+      Object.assign(image, { complete: true, naturalWidth: 384, naturalHeight: 164 });
+      original.replaceWith(image);
+      h.t.layout();
+    }
+    image.src = 'blob:https://teams.cloud.microsoft/new-preview';
+    if (change === 'altered') image.fixturePng = 'iVBORw0KGgoAAAAA';
+    if (change === 'unreadable') image.invalid = true;
+    if (change === 'newer') photo(h, '');
+    h.complete();
+    await until(() => ['ready', 'error'].includes(h.session.relay.stage));
+    assert.equal(h.answers.length, ['url', 'remount'].includes(change) ? 1 : 0, change);
+    assert.equal(h.questions.length, 1);
+    assert.doesNotMatch(JSON.stringify([h.session, h.local]), /new-preview|iVBOR/);
+  }
+});
+
+test('a paste can resize Teams temporarily, but scrolling away still prevents send', async () => {
+  for (const recover of [true, false]) {
+    const h = harness();
+    h.controls.onPaste = list => {
+      list.scrollHeight += 220;
+      if (recover) setTimeout(() => { list.scrollTop = 220; }, 14);
+    };
+    await h.popup(start);
+    h.add('Gemini，write a long message');
+    await until(() => h.session.relay.stage === 'error' || h.answers.length && h.session.relay.stage === 'ready');
+    assert.equal(h.answers.length, recover ? 1 : 0);
+    if (!recover) assert.equal(h.session.relay.code, 'changed');
   }
 });
 

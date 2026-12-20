@@ -64,11 +64,10 @@
     return { value, images };
   }
   function source(img) { return img.currentSrc || img.src; }
-  async function pixels(img) {
+  function renderPixels(img) {
     // Re-encode only already-rendered pixels. Never pass URLs, cookies, EXIF,
     // original names or file handles across the two sites.
     try {
-      if (!img.complete) await Promise.race([img.decode(), wait(7000)]);
       const w = img.naturalWidth, h = img.naturalHeight;
       demand(img.complete && img.getClientRects().length && w >= 32 && h >= 32 &&
         !img.closest('[hidden],[data-tid*="emoji"],[data-tid*="avatar"]') &&
@@ -84,17 +83,35 @@
       return png.slice(22);
     } catch { throw Error('image'); }
   }
-  function same(s) {
+  async function pixels(img) {
+    if (!img.complete) {
+      try { await Promise.race([img.decode(), wait(7000)]); } catch { throw Error('image'); }
+    }
+    return renderPixels(img);
+  }
+  function same(s, requireEnd = true) {
     const j = s.job;
-    if (!j || !valid(s) || !nearEnd(s.list) || extras()) return false;
+    if (!j || !valid(s) || (requireEnd && !nearEnd(s.list)) || extras()) return false;
     if (j.echo) {
       const latest = last(s.list);
       return mid(latest) === j.echo.key && RelayFormat.matches(body(latest), j.echo.plain);
     }
-    if (last(s.list) !== j.row || mid(j.row) !== j.mid) return false;
-    const now = read(j.row, s.photosOnly);
-    return now?.value === j.value && now.images.length === j.images.length &&
-      now.images.every((img, i) => img === j.images[i] && source(img) === j.sources[i]);
+    const row = last(s.list);
+    if (mid(row) !== j.mid || (row !== j.row && !j.images.length)) return false;
+    const now = read(row, s.photosOnly);
+    if (now?.value !== j.value || now.images.length !== j.images.length) return false;
+    // Teams replaces local previews with server-backed blobs. A refreshed URL
+    // or remounted image is safe only if it renders the exact PNG we submitted.
+    for (const [i, img] of now.images.entries()) {
+      if (img === j.images[i] && source(img) === j.sources[i]) continue;
+      try {
+        if (renderPixels(img) !== j.files[i]) return false;
+      } catch { return false; }
+      j.images[i] = img;
+      j.sources[i] = source(img);
+    }
+    j.row = row;
+    return true;
   }
   async function scan(s) {
     if (current !== s) return;
@@ -110,15 +127,15 @@
     const { value, images } = message;
     s.high = Number(key);
     const req = images.length && (!value || /^gemini[\s，,:：]*$/i.test(value))
-      ? { prompt: '请识别并解释所附图片的内容。如果图片中有问题，请回答并说明理由。', mode: '' }
+      ? { prompt: '请看所附图片。如果图里有题目，按题目要求直接作答；否则简要描述可见内容。按原方向仔细核对数字和文字，看不清的地方请明确指出，不要猜测。', mode: '' }
       : parse(value, s.follow && now < s.until && !images.length);
     if (!req) return;
     if (req.stop) { s.until = 0; return; }
     demand(empty(s.editor) && !extras(), 'draft');
     demand([...req.prompt].length <= 20000, 'size');
     demand(images.length <= 3, 'image');
-    s.job = { mid: key, row, value, sent: false, images, sources: images.map(source) };
     const files = [];
+    s.job = { mid: key, row, value, sent: false, images, sources: images.map(source), files };
     for (const img of images) {
       files.push(await pixels(img));
       demand(files.reduce((n, file) => n + file.length, 0) <= 16 * 1024 * 1024, 'image');
@@ -137,7 +154,13 @@
   }
   async function deliver(s, post) {
     demand(same(s) && empty(s.editor), 'draft');
-    await write(s.editor, post.plain, () => same(s), true, post.html);
+    await write(s.editor, post.plain, () => same(s, false), true, post.html);
+    // A growing CKEditor can shrink the viewport before Teams anchors it
+    // back to the bottom. Do not scroll for the user or send while scrolled up.
+    for (let i = 0; !nearEnd(s.list) && i < 10; i++) {
+      demand(same(s, false) && RelayFormat.matches(s.editor, post.plain));
+      await wait(150);
+    }
     demand(same(s) && RelayFormat.matches(s.editor, post.plain));
     press(one(sendSelector));
     for (let i = 0; i < 24; i++) {
