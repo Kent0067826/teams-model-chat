@@ -1,5 +1,5 @@
 const byId = name => document.getElementById(name);
-const panelVersion = '0.3.1';
+const panelVersion = '0.3.2';
 const stages = { off: '未启用', ready: '已就绪', waiting: '等待 Gemini', posting: '正在回发', error: '已暂停' };
 const reasons = {
   teams: '所选类型需要恰好一个标有「你」的 Teams 本人自聊。请滚到底部，清空草稿。',
@@ -12,6 +12,12 @@ const reasons = {
   changed: '页面、最新问题或对话发生变化。请检查草稿并重新绑定。',
   input: '输入结果与原文不符，已停止。请检查草稿，未继续发送。',
   session: '标签页已关闭、刷新或不再可用。请重新绑定。',
+  discarded: 'Edge 已丢弃专用网页。打开两个网页，回到本人自聊和空白 Gemini 对话，再重新检测并绑定。',
+  closed: '找不到原来的标签页。请重新打开本人自聊和空白 Gemini 对话，再重新检测并绑定。',
+  replaced: '浏览器已替换专用标签页。请核对账号和聊天，重新检测并绑定。',
+  sleep: '处理消息时网页休眠。请点开两个网页，核对发送结果后重新绑定，不会自动补发。',
+  unresponsive: '专用网页没有响应。请点开两个网页检查登录和草稿，再重新绑定。',
+  busy: 'Gemini 有草稿、附件或正在作答。请核对网页后重新绑定。',
   mode: '网页没有可安全确认的这个模式。请在网页手动选择后，使用「沿用网页当前模式」。',
   upgrade: '网页将此档位标为升级选项，未切换、未付费。请改用可用的模式。',
   rate: '短时间提问过多。请稍后再试。',
@@ -20,7 +26,7 @@ const reasons = {
   uncertain: '没有确认 Teams 发送结果，未重试。请核对聊天。',
   format: '消息格式或编号不符合要求。请使用新消息，避免引用、转发卡片与文件链接。',
 };
-let running = false;
+let running = false, checking = false;
 function describeScope() {
   const all = byId('allMessages').checked;
   byId('limited').hidden = all;
@@ -39,22 +45,34 @@ function resetConsent() {
 function render(s) {
   const wasRunning = running;
   running = ['ready', 'waiting', 'posting'].includes(s?.stage);
-  if (running) byId('allMessages').checked = s.allMessages === true;
+  if (running) {
+    byId('allMessages').checked = s.allMessages === true;
+    byId('dedicated').checked = s.separateWindows === true;
+  }
   if (wasRunning && !running) {
     byId('allMessages').checked = false;
     byId('photosOnly').checked = false;
     resetConsent();
+    byId('target').replaceChildren();
+    byId('target').add(new Option('请重新检测空白对话', ''));
   }
   describeScope();
-  byId('state').textContent = (stages[s?.stage] || '暂不可用') +
+  byId('state').textContent = (s?.sleeping ? '网页休眠' : stages[s?.stage] || '暂不可用') +
     (running && s.allMessages ? ' · 全部新消息' : '');
   byId('detail').className = s?.stage === 'error' ? 'error' : '';
-  byId('detail').textContent = reasons[s?.code] || (running ?
-    '请保留两个专用标签页。切换聊天、编辑草稿或登录失效可能使转发暂停。' :
+  byId('detail').textContent = s?.sleeping ?
+    '请点开两个专用网页唤醒。仅在原页面通过检查后继续，请核对休眠期间的消息。' :
+    reasons[s?.code] || (running ?
+    '请保持电脑开机、两个网页在线，勿切换聊天或编辑草稿。' :
     '打开本人自聊和空白 Gemini 对话。首次安装后请刷新两页。账号编号对应 Gemini 网址中的 /u/数字/。');
+  const health = byId('health');
+  health.hidden = !running;
+  health.className = s?.protectedTabs === 2 && !s?.sleeping ? '' : 'warning';
+  health.textContent = running ? '防自动丢弃 ' + (s.protectedTabs ?? 0) + '/2 · ' +
+    (s.separateWindows ? '两个窗口均已选中专用页' : '建议让两个网页在各自窗口保持选中') : '';
   byId('controls').disabled = running;
   const label = { deep: 'Neon', fast: '日常', auto: '自动', code: 'Carbon' }[s?.lastMode] || '网页模式';
-  byId('receipt').textContent = s?.stage === 'ready' && s.lastParts ?
+  byId('receipt').textContent = s?.sleeping ? '等待唤醒' : s?.stage === 'ready' && s.lastParts ?
     '上轮已回发 · ' + label + ' · ' + s.lastImages + ' 张图片 · ' + s.lastParts + ' 条回复' :
     s?.stage === 'waiting' ? '正在处理 · ' + s.lastImages + ' 张图片' : '在「你」的自聊中发送';
   byId('toggle').textContent = running ? '停止转发' : '启动';
@@ -65,6 +83,15 @@ async function request(data) {
   byId('toggle').disabled = true;
   try { render(await chrome.runtime.sendMessage(data)); }
   catch { render({ stage: 'error', code: 'session' }); }
+}
+// Revalidate the actual documents when an old options tab becomes visible.
+// A cached ON badge or a stored tab ID is not proof that either page runs.
+async function inspect() {
+  if (!running || checking || document.hidden) return;
+  checking = true;
+  try { render(await chrome.runtime.sendMessage({ type: 'status' })); }
+  catch { render({ stage: 'error', code: 'session' }); }
+  finally { checking = false; }
 }
 async function init() {
   const installed = chrome.runtime.getManifest().version;
@@ -109,7 +136,7 @@ async function init() {
   };
   byId('site').onchange();
   byId('follow').checked = !!prefs?.follow;
-  const options = await chrome.runtime.sendMessage({ type: 'candidates' });
+  const status = await chrome.runtime.sendMessage({ type: 'status' });
   const { relay } = await chrome.storage.session.get('relay');
   byId('allMessages').checked = relay?.allMessages === true;
   byId('photosOnly').checked = relay?.photosOnly === true;
@@ -117,6 +144,7 @@ async function init() {
   const target = byId('target');
   if (relay?.id) target.add(new Option('已绑定 · 标签页 ' + relay.gemini.tab, relay.gemini.doc));
   else {
+    const options = await chrome.runtime.sendMessage({ type: 'candidates' });
     if (options.length !== 1) target.add(new Option(options.length ? '请选择一个空白对话' : '未找到空白对话', ''));
     for (const p of options) target.add(new Option(p.label + ' · 标签页 ' + p.tab, p.doc));
   }
@@ -128,6 +156,7 @@ async function init() {
   byId('toggle').onclick = async () => {
     const data = running ? { type: 'stop' } : {
       type: 'start', mode: byId('mode').value, site: byId('site').value, geminiDoc: target.value,
+      dedicated: byId('dedicated').checked,
       allMessages: byId('allMessages').checked,
       photosOnly: byId('photosOnly').checked, follow: byId('follow').checked, consent: byId('consent').checked,
     };
@@ -138,6 +167,9 @@ async function init() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && changes.relay?.newValue) render(changes.relay.newValue);
   });
-  await request({ type: 'status' });
+  render(status);
+  document.addEventListener('visibilitychange', inspect);
+  addEventListener('focus', inspect);
+  setInterval(inspect, 45000);
 }
-init();
+init().catch(() => render({ stage: 'error', code: 'session' }));

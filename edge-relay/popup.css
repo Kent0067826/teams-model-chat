@@ -6,6 +6,8 @@ header small { display:inline; margin-left:4px; color:#c6eeea; font-weight:400 }
 main { padding: 16px 19px 18px }
 p { margin:0 0 10px }
 p.error { color:#9f361d }
+#health { color:#155d54; font-size:13px }
+#health.warning { color:#8a4a08 }
 .links { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px }
 #refresh { margin:0; width:auto; background:transparent; color:#00695e; font-weight:600; padding:0 }
 a { color:#006e65; font-weight:600; text-underline-offset:3px }

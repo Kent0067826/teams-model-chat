@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Teams 自聊 · Gemini 网页助手",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "在学校或个人 Teams 本人自聊直接发文字、截图或图文。可选免前缀，回复带【Gemini】抬头，默认优先 Neon。",
   "permissions": ["storage"],
   "host_permissions": ["https://teams.cloud.microsoft/*", "https://teams.microsoft.com/*", "https://teams.live.com/*", "https://gemini.google.com/*"],

@@ -9,6 +9,7 @@
 <header><strong>自聊助手 <small id="version"></small></strong><span id="state" role="status">检查中</span></header>
 <main>
 <p id="detail">仅用于本人 Teams 自聊和指定的 Gemini 网页。</p>
+<p id="health" hidden></p>
 <button id="applyUpdate" hidden>停止转发并应用本地更新</button>
 <div id="setup">
 <div class="links"><a id="teamsLink" href="https://teams.cloud.microsoft/" target="_blank" rel="noopener">打开 Teams ↗</a>
@@ -31,6 +32,7 @@
 <option value="deep">只用 Neon（更深入的分析）</option>
 <option value="code">代码和复杂工作</option>
 </select>
+<label class="option"><input type="checkbox" id="dedicated"><span>独立窗口运行。启动时将两个专用网页各放在一个窗口，减少后台休眠。停止后保留窗口。</span></label>
 <label class="option primary"><input type="checkbox" id="allMessages"><span><strong>全部新消息 · 无需前缀</strong>本次运行期间，自聊里新发的文字、截图和图文都会发给 Google，包括私人笔记。</span></label>
 <div id="limited">
 <label class="option"><input type="checkbox" id="photosOnly">允许只发图。无文字的图片也会转给 Gemini。</label>

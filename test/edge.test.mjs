@@ -50,6 +50,8 @@ async function panel(version = JSON.parse(code('manifest.json')).version) {
   const { document } = parseHTML(code('popup.html'));
   const get = id => document.getElementById(id);
   const actions = [];
+  const hooks = {};
+  let status = { stage: 'off' };
   const chrome = {
     storage: { local: { get: async () => ({}) }, session: { get: async () => ({}) },
       onChanged: { addListener() {} } },
@@ -59,7 +61,9 @@ async function panel(version = JSON.parse(code('manifest.json')).version) {
       sendMessage: async data => {
         actions.push(data);
         if (data.type === 'candidates') return [{ label: 'Demo', tab: 2, doc: 'testdoc' }];
-        return data.type === 'start' ? { stage: 'ready', allMessages: data.allMessages } : { stage: 'off' };
+        if (data.type === 'start') status = { stage: 'ready', allMessages: data.allMessages,
+          protectedTabs: 2, separateWindows: data.dedicated === true };
+        return status;
       },
     },
   };
@@ -67,11 +71,13 @@ async function panel(version = JSON.parse(code('manifest.json')).version) {
     Object.defineProperty(el, 'value', { writable: true, value: '' });
     el.add = option => { el.value = option.value; };
   }
-  runInNewContext(code('popup.js'), { document, chrome, Option: class {
+  runInNewContext(code('popup.js'), { document, chrome,
+    addEventListener: (event, fn) => { hooks[event] = fn; },
+    setInterval: fn => { hooks.tick = fn; }, Option: class {
     constructor(label, value) { this.value = value; }
   } });
   await delay(12);
-  return { get, actions };
+  return { get, actions, hooks, update: s => { status = s; } };
 }
 
 test('the direct scope is explicit, consent resets on scope change and the panel shows the active mode', async () => {
@@ -104,6 +110,26 @@ test('an unpacked panel with mismatched scripts cannot start or reload without a
   assert.deepEqual(actions.map(item => item.type || item), ['status', 'stop', 'reload']);
 });
 
+test('a refocused or visible dashboard checks live pages and forgets an expired target', async () => {
+  const { get, actions, hooks, update } = await panel();
+  get('dedicated').checked = true;
+  get('allMessages').checked = true;
+  get('consent').checked = true;
+  await get('toggle').onclick();
+  assert.equal(actions.at(-1).dedicated, true);
+  assert.match(get('health').textContent, /2\/2.*两个窗口/);
+  update({ stage: 'ready', sleeping: true, allMessages: true });
+  await hooks.tick();
+  assert.match(get('state').textContent, /休眠/);
+  update({ stage: 'error', code: 'discarded' });
+  await hooks.focus();
+  assert.equal(get('state').textContent, '已暂停');
+  assert.match(get('detail').textContent, /丢弃/);
+  assert.equal(get('target').value, '');
+  assert.equal(get('allMessages').checked, false);
+  assert.equal(get('toggle').disabled, true);
+});
+
 // Drive the actual worker and both actual content scripts in three isolated
 // JavaScript contexts. All pages, events and text here are synthetic.
 function harness(origin = 'https://teams.live.com') {
@@ -116,23 +142,45 @@ function harness(origin = 'https://teams.live.com') {
   const send = (fn, msg, sender) => new Promise(resolve => {
     if (!fn(structuredClone(msg), sender, resolve)) resolve(undefined);
   });
+  const events = {}, moves = [], updates = [];
+  const byTab = n => tabs.find(t => t.tab.id === n);
   let worker;
   function reboot() {
     const chrome = {
       action: { setBadgeBackgroundColor: noop, setBadgeText: noop },
       storage: { local: storage(local), session: storage(session) },
       runtime: { id, onMessage: { addListener: fn => { worker = fn; } }, getURL: p => 'test://' + p },
+      windows: { create: async properties => {
+        moves.push(properties);
+        const tab = byTab(properties.tabId).tab;
+        Object.assign(tab, { active: true, windowId: tab.id + 1 });
+      } },
       tabs: {
-        onUpdated: { addListener: noop }, onRemoved: { addListener: noop },
-        query: async ({ url }) => tabs.filter(t => url === t.origin + '/*').map(t => t.tab),
+        onUpdated: { addListener: fn => { events.updated = fn; } },
+        onRemoved: { addListener: fn => { events.removed = fn; } },
+        onReplaced: { addListener: fn => { events.replaced = fn; } },
+        query: async ({ url, windowId }) => tabs.filter(t => windowId !== undefined
+          ? t.tab.windowId === windowId : url === t.origin + '/*').map(t => structuredClone(t.tab)),
+        get: async n => {
+          if (!byTab(n)) throw Error('Tab missing');
+          return structuredClone(byTab(n).tab);
+        },
+        update: async (n, patch) => {
+          const entry = byTab(n);
+          if (!entry || entry.managed) throw Error('not permitted');
+          updates.push([n, structuredClone(patch)]);
+          Object.assign(entry.tab, patch);
+          return structuredClone(entry.tab);
+        },
         sendMessage: async (n, msg, options) => {
           const tab = tabs.find(t => t.tab.id === n);
+          if (!tab || tab.tab.discarded || tab.tab.frozen) throw Error('unavailable');
           assert.ok(!options.documentId || options.documentId === tab.documentId);
           return send(tab.listener, msg, { id });
         },
       },
     };
-    runInNewContext(code('worker.js'), { chrome, crypto });
+    runInNewContext(code('worker.js'), { chrome, crypto, setTimeout, clearTimeout });
   }
   reboot();
   const baseTime = Date.now();
@@ -140,7 +188,8 @@ function harness(origin = 'https://teams.live.com') {
   const advance = n => { clock += n; };
   function page(file, origin, html) {
     const { document: d, window } = parseHTML('<html><head></head><body>' + html + '</body></html>');
-    const entry = { id, origin, frameId: 0, tab: { id: tabs.length + 1 }, documentId: file };
+    const entry = { id, origin, frameId: 0, tab: { id: tabs.length + 1, autoDiscardable: true,
+      groupId: -1, windowId: 1, active: tabs.length === 1 }, documentId: file };
     tabs.push(entry);
     const chrome = { runtime: { id, onMessage: { addListener: fn => { entry.listener = fn; } },
       sendMessage: msg => send(worker, msg, entry) } };
@@ -256,7 +305,8 @@ function harness(origin = 'https://teams.live.com') {
     if (!controls.pause) complete();
   };
   const popup = request => send(worker, request, { id, url: 'test://popup.html' });
-  return { t, g, composer, controls, reboot, session, local, questions, answers, advance, popup, add, complete, tabs };
+  return { t, g, composer, controls, reboot, session, local, questions, answers, advance, popup, add,
+    complete, tabs, events, moves, updates };
 }
 async function until(fn) {
   for (let i = 0; i < 160; i++) {
@@ -288,6 +338,102 @@ test('two web turns, fresh service worker, no duplicate replies or persisted con
   h.add('Gemini，after stop');
   await delay(25);
   assert.equal(h.questions.length, 2);
+});
+
+test('only bound tabs are protected, previous exemptions survive stop and worker restarts', async () => {
+  const h = harness();
+  h.tabs[0].tab.autoDiscardable = false;
+  h.tabs.push({ origin: 'https://example.invalid', tab: { id: 3, windowId: 1, autoDiscardable: true } });
+  const result = await h.popup({ ...start, dedicated: true });
+  assert.equal(result.protectedTabs, 2);
+  assert.equal(result.separateWindows, true);
+  assert.deepEqual(h.moves.map(m => [m.tabId, m.focused]), [[1, false], [2, false]]);
+  assert.deepEqual(h.updates, [[2, { autoDiscardable: false }]]);
+  assert.equal(h.local.prefs.dedicated, undefined);
+  h.reboot();
+  await h.popup({ type: 'stop' });
+  assert.deepEqual(h.tabs.map(t => t.tab.autoDiscardable), [false, true, true]);
+  assert.deepEqual(h.updates.at(-1), [2, { autoDiscardable: true }]);
+  assert.equal((await h.popup(start)).stage, 'ready');
+  assert.equal(h.moves.length, 2);
+});
+
+test('a managed, pinned or grouped tab is not moved or falsely reported as protected', async () => {
+  const h = harness();
+  h.tabs[0].managed = true;
+  h.tabs[0].tab.pinned = true;
+  h.tabs[1].tab.groupId = 0;
+  const s = await h.popup({ ...start, dedicated: true });
+  assert.equal(s.stage, 'ready');
+  assert.equal(s.protectedTabs, 1);
+  assert.equal(s.separateWindows, false);
+  assert.deepEqual(h.moves, []);
+  await h.popup({ type: 'stop' });
+  assert.ok(h.tabs.every(t => t.tab.autoDiscardable));
+});
+
+test('idle sleeping pages are not ready and can thaw only on the same two documents', async () => {
+  const h = harness();
+  await h.popup(start);
+  h.tabs[1].tab.frozen = true;
+  await h.events.updated(2, { frozen: true });
+  assert.equal((await h.popup({ type: 'status' })).sleeping, true);
+  h.reboot();
+  h.tabs[1].tab.frozen = false;
+  await h.events.updated(2, { frozen: false });
+  assert.equal(h.session.relay.sleeping, false);
+  h.add('Gemini，after idle');
+  await until(() => h.answers.length === 1 && h.session.relay.stage === 'ready');
+  assert.deepEqual(h.questions, ['after idle']);
+  h.tabs[0].tab.frozen = true;
+  await h.events.updated(1, { frozen: true });
+  h.tabs[0].documentId = 'reloaded';
+  h.tabs[0].tab.frozen = false;
+  await h.events.updated(1, { frozen: false });
+  assert.equal(h.session.relay.stage, 'error');
+  assert.equal(h.session.relay.id, undefined);
+  assert.ok(h.tabs.every(t => t.tab.autoDiscardable));
+});
+
+test('discard, replacement, closed tab and missed notifications cannot leave a stale ON session', async () => {
+  for (const cause of ['discarded', 'replaced', 'closed', 'missed', 'missing']) {
+    const h = harness();
+    await h.popup({ ...start, allMessages: true });
+    await h.events.updated(3, { discarded: true });
+    assert.equal(h.session.relay.stage, 'ready');
+    h.reboot();
+    if (cause === 'discarded') await h.events.updated(1, { discarded: true });
+    if (cause === 'replaced') await h.events.replaced(3, 1);
+    if (cause === 'closed') await h.events.removed(2);
+    if (cause === 'missed') h.tabs[0].tab.discarded = true;
+    if (cause === 'missing') h.tabs.pop();
+    const status = await h.popup({ type: 'status' });
+    assert.equal(status.stage, 'error');
+    assert.equal(status.code, ({ missed: 'discarded', missing: 'closed' })[cause] ?? cause);
+    assert.equal(h.session.relay.allMessages, undefined);
+    assert.ok(h.tabs.every(t => t.tab.autoDiscardable));
+    h.add('old question');
+    await delay(15);
+    assert.equal(h.questions.length, 0);
+  }
+});
+
+test('sleep during generation releases both tabs and never replays the pending question', async () => {
+  const h = harness();
+  h.controls.pause = true;
+  await h.popup(start);
+  h.add('Gemini，once');
+  await until(() => h.questions.length === 1);
+  h.tabs[0].tab.frozen = true;
+  await h.events.updated(1, { frozen: true });
+  assert.equal(h.session.relay.code, 'sleep');
+  assert.ok(h.tabs.every(t => t.tab.autoDiscardable));
+  h.complete();
+  h.tabs[0].tab.frozen = false;
+  await h.events.updated(1, { frozen: false });
+  await delay(30);
+  assert.equal(h.answers.length, 0);
+  assert.deepEqual(h.questions, ['once']);
 });
 
 test('wrong chat, missing consent, existing conversation and drafts cannot arm', async () => {
